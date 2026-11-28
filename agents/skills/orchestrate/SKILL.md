@@ -29,9 +29,12 @@ context; workers keep their isolated Pi dir.
 
 Worker launches inherit the tab's persisted team. Do not use a global preset
 to simulate a lineup. Pins protect each role's team baseline. A conflicting
-explicit `--team` is refused; use a new tab for another lineup. `--models`
-reports the team, and Pi restarts preserve it. Missing worker assignments
-fall back to frontmatter; a selected team must assign its orchestrator.
+explicit `--team` on a worker is refused; an explicit `agent-role orchestrator
+--team <team>` (with or without `--here`) switches the tab only when no role
+agents, in-flight launches, pending tasks, or unread replies remain active,
+and reports every blocker if busy. `--models` reports the team, and Pi restarts
+preserve it. Missing worker assignments fall back to frontmatter; a selected
+team must assign its orchestrator.
 
 ## Roles
 

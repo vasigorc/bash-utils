@@ -17,6 +17,8 @@
 # ROLE is a file in the roles directory (dev, reviewer, qa, pm, mutant), or orchestrator.
 # --list          list available worker roles.
 # --team TEAM     select a named lineup; workers inherit the tab binding.
+#                 Explicit `orchestrator --team TEAM` switches an idle tab
+#                 (refuses if any agents or tasks remain active in the tab).
 #                 A saved agent keeps its team, including none, on model changes.
 # orchestrator    start only the orchestrator, with normal user Pi context.
 # --client pi|claude
@@ -180,6 +182,7 @@ here_agent_ready() { # pane kind name
 forget_task() { # name
   local p
   p=$(agent_prefix "$1")
+  if [[ -z $p && -n $tab ]]; then p=$(tab_prefix "$tab"); fi
   [[ -n $p ]] || return 0
   rm -f "$state_root/pending/$p/$1.json" "$state_root/replies/$p/$1".* \
     "$state_root/handled/$p/$1".*
@@ -672,6 +675,7 @@ restart() { # name [start option...]
 role="" name="" where="" cwd=$PWD dry=0 preset_opt="" force=0 session="" chat=0 focus=0
 in_pane=0 pane_given=0
 team="" team_opt="" saved_team=0 client=pi validate=0 launch_dir=$agent_dir
+switch_from="" here_guard_file="" launch_guard_file="" here_guard_owned=0 meta_tmp="" lines=""
 while (($#)); do
   case $1 in
     -h | --help) usage ;;
@@ -915,11 +919,16 @@ fi
 pane_env_args=()
 for e in "${pane_env[@]}"; do pane_env_args+=(--env "$e"); done
 
+if ((dry)) && [[ -n $switch_from ]]; then
+  check_tab_idle "$tab" "$switch_from" "$team" || exit 1
+fi
 if ((validate)) && [[ $client == pi && -n $model ]]; then
   [[ $role == orchestrator ]] || prepare_agent_dir
   check_model "$model" "$cwd"
 fi
 if ((dry)); then
+  [[ -z $switch_from ]] ||
+    echo "agent-role: note: dry-run: would switch tab $tab from team '$switch_from' to '$team'." >&2
   echo "team: ${team:-none}; preset: ${preset:-user default}"
   echo "pane env: ${pane_env[*]}"
   if ((in_pane)); then
@@ -937,6 +946,11 @@ if ((in_pane)); then
     die "--here starts the client in this pane, so it needs a terminal (stdin and stdout)"
   [[ $name =~ ^[a-z][a-z0-9_-]{0,31}$ ]] ||
     die "agent name '$name' is not valid for herdr (want ^[a-z][a-z0-9_-]{0,31}$)"
+fi
+if [[ -n $switch_from ]]; then
+  check_tab_idle "$tab" "$switch_from" "$team" || exit 1
+fi
+if ((in_pane)); then
   pane_state=0
   agent_in_pane "$self" || pane_state=$?
   case $pane_state in
@@ -957,13 +971,25 @@ fi
 
 [[ $role == orchestrator ]] || prepare_agent_dir
 if [[ $client == pi && -n $model ]]; then check_model "$model" "$cwd"; fi
-bind_team
 # Pi does not record a --model that it gets on resume, so the session can name
 # an old model. Only a model change after the lines that are there now is
 # newer than the state file.
 skip=0
 if f=$(session_file "$session") && [[ -n $f ]]; then skip=$(wc -l <"$f" | tr -d ' '); fi
 warn_project_extensions
+
+cleanup_launch() {
+  [[ -z $lines ]] || rm -f "$lines"
+  if [[ -n $launch_guard_file ]]; then
+    rm -f "$launch_guard_file"
+    rmdir "${launch_guard_file%/*}" 2>/dev/null || true
+  fi
+  [[ -z $meta_tmp ]] || rm -f "$meta_tmp"
+  if ((here_guard_owned)) && [[ -n $here_guard_file ]]; then
+    rm -f "$here_guard_file"
+  fi
+}
+trap cleanup_launch EXIT
 
 if ((in_pane)); then
   # The state file goes live only after the helper names the agent, so
@@ -977,12 +1003,19 @@ if ((in_pane)); then
     '{$name, $role, $preset, $model, $pane, $where, $cwd, $session, $tab, $skip, $team, $client, $session_dir, chat: ($chat == 1)}' \
     >"$meta_tmp"
   # The pane guard comes first: it holds from here on, whether or not herdr
-  # ever names the agent or the state file is published.
-  jq -n --arg name "$name" --arg pane "$self" --argjson pid "$$" \
-    --arg started "$(proc_started "$$")" --arg tab "$tab" \
-    '{$name, $pane, $pid, $started, $tab}' >"$here_guard_file.tmp" &&
-    mv "$here_guard_file.tmp" "$here_guard_file" ||
-    die "cannot write the --here guard: $here_guard_file"
+  # ever names the agent or the state file is published. When teamed,
+  # bind_team writes it atomically under the tab lock.
+  if [[ -n $team ]]; then
+    bind_team
+    here_guard_owned=1
+  else
+    jq -n --arg name "$name" --arg pane "$self" --argjson pid "$$" \
+      --arg started "$(proc_started "$$")" --arg tab "$tab" \
+      '{$name, $pane, $pid, $started, $tab}' >"$here_guard_file.tmp" &&
+      mv "$here_guard_file.tmp" "$here_guard_file" ||
+      die "cannot write the --here guard: $here_guard_file"
+    here_guard_owned=1
+  fi
   # Print the start record before the client takes over the pane. The client
   # has not started yet, so this does not prove readiness.
   jq -n --arg name "$name" --arg role "$role" --arg pane "$self" --arg preset "$preset" \
@@ -993,6 +1026,11 @@ if ((in_pane)); then
   here_helper "$meta_tmp" </dev/null >/dev/null 2>&1 &
   cd "$cwd"
   exec env "${pane_env[@]}" "$client" "${args[@]}"
+fi
+
+if [[ -n $team ]]; then
+  launch_guard_file=$(launch_guard_dir "$tab")/$$.json
+  bind_team
 fi
 
 # A new pane gets the role agent dir in its environment.
@@ -1130,7 +1168,6 @@ start_agent() {
 # A new pane needs a moment before its shell is ready. Retry while herdr
 # reports the pane as busy.
 lines=$(mktemp "${TMPDIR:-/tmp}/agent-role-lines.XXXXXX")
-trap 'rm -f "$lines"' EXIT
 for _ in {1..30}; do
   if out=$(start_agent); then
     break
