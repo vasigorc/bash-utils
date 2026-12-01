@@ -19,6 +19,7 @@ case "$1 $2" in
   'workspace create' | 'tab create')
     echo "$1 $2" >>"$HERDR_LOG"
     echo '{"result":{"root_pane":{"tab_id":"wT:t2","pane_id":"wT:p1"}}}' ;;
+  'tab rename') shift 2; printf 'tab-rename %s\n' "$*" >>"$HERDR_LOG" ;;
   'pane split') echo '{"result":{"pane":{"pane_id":"wT:p1J"}}}' ;;
   'pane run') printf 'run %s %s\n' "$3" "$4" >>"$HERDR_LOG" ;;
   'agent start') printf 'start %s\n' "$3" >>"$HERDR_LOG"; echo '{"result":{}}' ;;
@@ -56,6 +57,8 @@ helper() { zsh -f -c 'source "$1"; shift; "$@"' _ "$root/terminals/herdr/herdr.z
 grep -qx 'run wT:p1 nvim' "$HERDR_LOG" && pass 'nvim runs on top' || fail 'nvim on top'
 ! grep -q '^start' "$HERDR_LOG" && pass 'no orchestrator starts' || fail 'orchestrator started'
 ! grep -q '^rename' "$HERDR_LOG" && pass 'hw does not rename the role pane' || fail 'rename'
+grep -qx 'tab-rename wT:t2 main' "$HERDR_LOG" && pass 'hw -r names the first tab main' ||
+  fail 'hw -r tab rename'
 [[ ! -e $XDG_CACHE_HOME/agent-roles/orchestrator.md ]] && pass 'no orchestrator prompt' ||
   fail 'orchestrator prompt written'
 
@@ -76,6 +79,8 @@ HERDR_ENV=1 helper hw -m strong -r pm "$tmp" >/dev/null
 HERDR_ENV=1 helper ht -r pm "$tmp" >/dev/null
 grep -qx 'tab create' "$HERDR_LOG" && grep -q 'args=pm --chat --focus' "$AR_LOG" &&
   pass 'ht -r' || fail 'ht -r'
+! grep -q '^tab-rename' "$HERDR_LOG" && pass 'ht -r does not rename the tab' ||
+  fail 'ht -r tab rename'
 
 # -o claude with -r is refused before anything is made.
 : >"$HERDR_LOG" >"$AR_LOG"

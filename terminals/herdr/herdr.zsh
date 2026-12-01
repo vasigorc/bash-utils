@@ -173,6 +173,15 @@ EOF
     print -u2 "$cmd: agent-role unavailable; cannot clear any stale tab team context"
   fi
 
+  # herdr names the first tab of a new workspace "1". Auto-namers treat a
+  # numeric name as unnamed and overwrite it, so name the tab before any agent
+  # starts. ht already passes --label to herdr tab create. A failed rename only
+  # warns, like pane run and pane rename.
+  if [[ $cmd == hw ]]; then
+    herdr tab rename "$tab" main >/dev/null ||
+      print -u2 "$cmd: warning: could not rename tab $tab"
+  fi
+
   orch=$(herdr pane split "$top" --direction down --cwd "$dir" --no-focus |
     jq -er '.result.pane.pane_id') || { print -u2 "$cmd: orchestrator split failed"; return 1 }
   herdr pane run "$top" nvim >/dev/null

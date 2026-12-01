@@ -90,7 +90,8 @@ The tmux-to-herdr setup itself is in
 ## Start a layout with hw or ht
 
 `hw` makes the layout in a new workspace. `ht` makes it in a new tab of the
-current workspace. Both take the same options and arguments.
+current workspace. Both take the same options and arguments. `hw` names the
+first tab `main`, so a tab auto-namer does not overwrite it.
 
 ```sh
 hw                              # current directory, Pi orchestrator

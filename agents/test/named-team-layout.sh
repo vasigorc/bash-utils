@@ -24,7 +24,7 @@ case "$1 $2" in
   'status server') echo 'status: running' ;;
   'workspace create'|'tab create') echo "$*" >>"$HERDR_LOG"; echo '{"result":{"root_pane":{"tab_id":"wT:t2","pane_id":"top"}}}' ;;
   'pane split') echo "$*" >>"$HERDR_LOG"; echo '{"result":{"pane":{"pane_id":"lower"}}}' ;;
-  'pane run'|'pane rename'|'agent focus') echo "$*" >>"$HERDR_LOG" ;;
+  'pane run'|'pane rename'|'tab rename'|'agent focus') echo "$*" >>"$HERDR_LOG" ;;
   'pane list') echo '{"result":{"panes":[]}}' ;;
   'agent get'|'agent list') exit 1 ;;
   'agent start') echo "$*" >>"$HERDR_LOG"; echo '{"result":{}}' ;;
@@ -55,6 +55,14 @@ for h in hw ht; do
     grep -q 'pane run top nvim' "$HERDR_LOG" &&
     ! grep -q 'role-reply.ts' "$HERDR_LOG"; then echo "PASS: $h team orchestrator reuse";
   else echo "FAIL: $h team orchestrator reuse"; failures=$((failures+1)); fi
+  # Only hw names its first tab. ht passes --label to tab create instead.
+  if [[ $h == hw ]]; then
+    if grep -qx 'tab rename wT:t2 main' "$HERDR_LOG"; then echo "PASS: $h names the first tab main";
+    else echo "FAIL: $h tab rename"; failures=$((failures+1)); fi
+  else
+    if ! grep -q '^tab rename' "$HERDR_LOG"; then echo "PASS: $h does not rename the tab";
+    else echo "FAIL: $h renamed the tab"; failures=$((failures+1)); fi
+  fi
   : >"$HERDR_LOG"
   if helper "$h" --team core "$tmp/work" >/dev/null 2>&1 &&
     grep -q -- '--model anthropic/claude-opus-5-5' "$HERDR_LOG"; then

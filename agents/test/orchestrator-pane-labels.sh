@@ -16,7 +16,11 @@ set -euo pipefail
 case "$1 $2" in
   'status server') echo 'status: running' ;;
   'workspace create' | 'tab create')
+    printf '%s\n' "$*" >>"$HERDR_LOG.create"
     echo '{"result":{"root_pane":{"tab_id":"wT:t2","pane_id":"wT:p1"}}}' ;;
+  'tab rename')
+    shift 2; printf 'tab-rename %s\n' "$*" >>"$HERDR_LOG"
+    [[ ${TAB_RENAME_FAIL:-0} != 1 ]] || exit 1 ;;
   'pane split') echo '{"result":{"pane":{"pane_id":"wT:p1J"}}}' ;;
   'pane run') printf 'run %s %s\n' "$3" "$4" >>"$HERDR_LOG" ;;
   'agent start')
@@ -34,13 +38,18 @@ cat >"$tmp/bin/agent-role" <<'STUB'
 #!/usr/bin/env bash
 [[ $* == --init-fresh-tab ]] || { echo "Unexpected agent-role: $*" >&2; exit 1; }
 printf '%s\n' "$HERDR_TAB_ID" >>"$HERDR_LOG.init"
+printf 'init %s\n' "$HERDR_TAB_ID" >>"$HERDR_LOG"
 STUB
 chmod +x "$tmp/bin/herdr" "$tmp/bin/agent-role"
 
 failures=0
 for helper in hw ht; do
-  : >"$HERDR_LOG"
-  cat >"$tmp/expected" <<'EXPECTED'
+  : >"$HERDR_LOG" >"$HERDR_LOG.create"
+  # The fresh-tab init comes first, then (hw only) the tab is named before
+  # any pane or agent. ht passes --label to tab create instead.
+  echo 'init wT:t2' >"$tmp/expected"
+  [[ $helper != hw ]] || echo 'tab-rename wT:t2 main' >>"$tmp/expected"
+  cat >>"$tmp/expected" <<'EXPECTED'
 run wT:p1 nvim
 start wt-t2-orch wT:p1J
 rename wT:p1J wT:p1J · wt-t2-orch
@@ -48,9 +57,26 @@ EXPECTED
   if zsh -f -c 'source "$1"; "$2" "$3"' _ \
     "$root/terminals/herdr/herdr.zsh" "$helper" "$tmp" &&
     diff -u "$tmp/expected" "$HERDR_LOG"; then
-    echo "PASS: $helper labels only the orchestrator after start"
+    echo "PASS: $helper inits the tab, names it, and labels only the orchestrator after start"
   else
     echo "FAIL: $helper orchestrator label"
+    failures=$((failures + 1))
+  fi
+done
+
+# The tab or workspace is created with the directory name as its label.
+for helper in hw ht; do
+  : >"$HERDR_LOG" >"$HERDR_LOG.create"
+  zsh -f -c 'source "$1"; "$2" "$3" "$4"' _ \
+    "$root/terminals/herdr/herdr.zsh" "$helper" "$tmp" mylabel >/dev/null
+  if grep -q -- '--label mylabel' "$HERDR_LOG.create"; then
+    echo "PASS: $helper passes --label to the create call"
+  else
+    echo "FAIL: $helper create call has no --label"; cat "$HERDR_LOG.create"
+    failures=$((failures + 1))
+  fi
+  if [[ $helper == ht ]] && grep -q '^tab-rename' "$HERDR_LOG"; then
+    echo 'FAIL: ht called tab rename'
     failures=$((failures + 1))
   fi
 done
@@ -71,6 +97,25 @@ if grep -q orch-wake "$HERDR_LOG.args"; then
   failures=$((failures + 1))
 else
   echo 'PASS: a Claude Code orchestrator does not load orch-wake.ts'
+fi
+
+# A failed tab rename only warns: hw still inits the tab and starts the layout.
+: >"$HERDR_LOG"
+cat >"$tmp/expected" <<'EXPECTED'
+init wT:t2
+tab-rename wT:t2 main
+run wT:p1 nvim
+start wt-t2-orch wT:p1J
+rename wT:p1J wT:p1J · wt-t2-orch
+EXPECTED
+if TAB_RENAME_FAIL=1 zsh -f -c 'source "$1"; hw "$2"' _ \
+  "$root/terminals/herdr/herdr.zsh" "$tmp" >"$tmp/out" 2>"$tmp/err" &&
+  grep -qx 'hw: warning: could not rename tab wT:t2' "$tmp/err" &&
+  diff -u "$tmp/expected" "$HERDR_LOG"; then
+  echo 'PASS: failed tab rename warns and hw finishes the layout'
+else
+  echo 'FAIL: failed tab rename must warn, not abort'; cat "$tmp/err" "$HERDR_LOG"
+  failures=$((failures + 1))
 fi
 
 export START_FAIL=1
