@@ -10,6 +10,11 @@ export PATH="$tmp/bin:$PATH"
 export AGENT_ROLES_CONFIG="$tmp/config.json" AGENT_ROLES_DIR="$tmp/roles"
 export XDG_CACHE_HOME="$tmp/cache"
 export AGENT_ROLES_PI_DIR="$tmp/pi-agent" PI_CODING_AGENT_DIR="$tmp/user-agent"
+export AGENT_ROLES_STATE_DIR="$tmp/state"
+# The end of every pane export: the launch id (each launch has its own: the
+# check below replaces it with LAUNCH), the state root, and empty async
+# variables.
+pane_env_tail="AGENT_ROLE_LAUNCH_ID=LAUNCH AGENT_ROLES_STATE_DIR=$AGENT_ROLES_STATE_DIR AGENT_ROLES_ASYNC= AGENT_ROLES_ASYNC_PREFIX= AGENT_ROLES_ASYNC_PID= AGENT_ROLES_ASYNC_TOKEN= AGENT_ROLES_ASYNC_SESSION="
 mkdir -p "$PI_CODING_AGENT_DIR"
 printf '%s\n' '{"theme":"dark","defaultThinkingLevel":"high","packages":["npm:x"]}' \
   >"$PI_CODING_AGENT_DIR/settings.json"
@@ -79,10 +84,10 @@ failures=0
 check() {
   local description=$1
   shift
-  sed "s|\$AGENT_ROLES_PI_DIR|$AGENT_ROLES_PI_DIR|" >"$tmp/expected"
+  sed -e "s|\$AGENT_ROLES_PI_DIR|$AGENT_ROLES_PI_DIR|" -e "s|\$pane_env_tail|$pane_env_tail|" >"$tmp/expected"
   : >"$HERDR_LOG"
   if bash "$root/agents/bin/agent-role" reviewer "$@" >"$tmp/out" 2>"$tmp/err" &&
-    diff -u "$tmp/expected" "$HERDR_LOG"; then
+    diff -u "$tmp/expected" <(sed 's/AGENT_ROLE_LAUNCH_ID=[^ ]*/AGENT_ROLE_LAUNCH_ID=LAUNCH/' "$HERDR_LOG"); then
     echo "PASS: $description"
   else
     echo "FAIL: $description"
@@ -108,21 +113,21 @@ EXPECTED
 fixture side null
 check 'reuse legacy idle pane and label it with explicit name' --name reviewer-next <<'EXPECTED'
 rename side-pane side: side-pane · reviewer-next
-run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=reviewer-next AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task
+run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=reviewer-next AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task $pane_env_tail
 start reviewer-next side-pane
 EXPECTED
 
 fixture 'side: old-reviewer' null
 check 'reuse named idle pane and replace its old name' --name reviewer-next <<'EXPECTED'
 rename side-pane side: side-pane · reviewer-next
-run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=reviewer-next AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task
+run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=reviewer-next AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task $pane_env_tail
 start reviewer-next side-pane
 EXPECTED
 
 fixture 'side: stale-pane · old-reviewer' null
 check 'reuse addressed idle pane and refresh its stale address' --name reviewer-next <<'EXPECTED'
 rename side-pane side: side-pane · reviewer-next
-run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=reviewer-next AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task
+run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=reviewer-next AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task $pane_env_tail
 start reviewer-next side-pane
 EXPECTED
 
@@ -134,21 +139,21 @@ EXPECTED
 
 check 'explicit ordinary pane includes address without side marker' --pane non-side <<'EXPECTED'
 rename non-side non-side · wt-t2-reviewer
-run non-side export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=wt-t2-reviewer AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task
+run non-side export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=wt-t2-reviewer AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task $pane_env_tail
 start wt-t2-reviewer non-side
 EXPECTED
 
 fixture side null
 check 'explicit legacy side pane keeps its marker' --pane side-pane <<'EXPECTED'
 rename side-pane side: side-pane · wt-t2-reviewer
-run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=wt-t2-reviewer AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task
+run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=wt-t2-reviewer AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task $pane_env_tail
 start wt-t2-reviewer side-pane
 EXPECTED
 
 fixture 'side: stale-pane · old-reviewer' null
 check 'explicit addressed side pane keeps marker and refreshes address' --pane side-pane <<'EXPECTED'
 rename side-pane side: side-pane · wt-t2-reviewer
-run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=wt-t2-reviewer AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task
+run side-pane export PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR AGENT_ROLE_NAME=wt-t2-reviewer AGENT_ROLE_PREFIX=wt-t2 AGENT_ROLE_MODE=task $pane_env_tail
 start wt-t2-reviewer side-pane
 EXPECTED
 

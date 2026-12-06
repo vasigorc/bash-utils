@@ -22,7 +22,10 @@
 #
 # The script finds the repo from its own location, so the repo can live
 # anywhere and have any name. You can run it more than one time. It replaces
-# only its own links, and it backs up a real file that is in the way.
+# only its own links, and it backs up a real file or a foreign link that is
+# in the way. It also links pi/extensions/orch-wake.ts into ~/.pi/agent/extensions,
+# so your own Pi wakes on async replies (the extension stays off in role agents).
+# It does not change that link when ~/.pi/agent does not exist.
 #
 # It never changes ~/.zshrc. If oh-my-zsh is installed, it links herdr.zsh into
 # $ZSH_CUSTOM, which oh-my-zsh loads. If not, it prints the line to add.
@@ -72,8 +75,29 @@ links=(
   "agents/bin/agent-role|$HOME/.local/bin/agent-role|-"
   "agents/skills/orchestrate|$HOME/.pi/agent/skills/orchestrate|$HOME/.pi/agent"
   "agents/skills/orchestrate|$HOME/.claude/skills/orchestrate|$HOME/.claude"
+  "agents/pi/extensions/orch-wake.ts|$HOME/.pi/agent/extensions/orch-wake.ts|$HOME/.pi/agent"
   "terminals/herdr/herdr.zsh|$zsh_custom/herdr.zsh|$zsh_custom"
 )
+
+# True when the link points at exactly the managed target: the file in the
+# install copy or in the repo (as unlink_own checks). Any other link, also one
+# that points elsewhere inside those dirs, is not ours.
+is_own_link() { # source link
+  local target
+  target=$(readlink "$2")
+  [[ $target == "$dest/$1" || $target == "$repo/$1" ]]
+}
+
+# A backup path that is free. Two backups in the same second get .1, .2, ...
+backup_path() { # file
+  local base=$1.bak.$(date +%Y%m%d%H%M%S) bak i=0
+  bak=$base
+  while [[ -e $bak || -L $bak ]]; do
+    i=$((i + 1))
+    bak=$base.$i
+  done
+  printf '%s\n' "$bak"
+}
 
 link() { # source link
   local src=$dest/$1 dst=$2
@@ -86,12 +110,12 @@ link() { # source link
     say "ok       $dst"
     return
   fi
-  if [[ -L $dst ]]; then
+  if [[ -L $dst ]] && is_own_link "$1" "$dst"; then
     say "relink   $dst (was -> $(readlink "$dst"))"
     run rm "$dst"
-  elif [[ -e $dst ]]; then
+  elif [[ -L $dst || -e $dst ]]; then
     local backup
-    backup=$dst.bak.$(date +%Y%m%d%H%M%S)
+    backup=$(backup_path "$dst")
     say "backup   $dst -> $backup"
     run mv "$dst" "$backup"
   fi

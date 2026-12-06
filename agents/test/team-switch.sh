@@ -356,6 +356,46 @@ rm -f "$here_dir/$(tab_hex w11:p1).json" \
   "$AGENT_ROLES_STATE_DIR/pending/w11-t1/w11-t1-dev.json" \
   "$AGENT_ROLES_STATE_DIR/replies/w11-t1/w11-t1-pm.json"
 
+# 3b. A call with --wait holds its agent with a reservation in sync/<prefix>/ (not
+# in pending/). It blocks the switch like a pending task does.
+set_binding w11:t1 primavera
+mkdir -p "$AGENT_ROLES_STATE_DIR/sync/w11-t1"
+jq -n '{name:"w11-t1-dev", task_id:"t-1", mode:"sync", started_at:"2026-11-27T00:00:00Z"}' \
+  >"$AGENT_ROLES_STATE_DIR/sync/w11-t1/w11-t1-dev.t-1.json"
+printf '{broken' >"$AGENT_ROLES_STATE_DIR/sync/w11-t1/w11-t1-qa.t-2.json"
+: >"$HERDR_LOG"
+if LIST_BODY='{"result":{"agents":[]}}' "$ar" orchestrator --team core >"$tmp/out" 2>"$tmp/err"; then
+  fail 'a --wait reservation did not block the switch'
+else
+  err=$(cat "$tmp/err")
+  [[ $err == *'waiting task (--wait): w11-t1-dev'* && $err == *'waiting task (unreadable): w11-t1-qa'* && $err == *'agent-role --stop'* ]] &&
+    pass 'a sync/ reservation blocks the team switch, readable or not' || fail "sync blocker text: $err"
+fi
+[[ $(bound_team w11:t1) == primavera && ! -s $HERDR_LOG ]] &&
+  pass 'the refusal for a sync/ reservation changes nothing' || fail 'switch side effects with a sync reservation'
+rm -f "$AGENT_ROLES_STATE_DIR/sync/w11-t1"/*.json
+rmdir "$AGENT_ROLES_STATE_DIR/sync/w11-t1" "$AGENT_ROLES_STATE_DIR/sync" 2>/dev/null || true
+
+# 3c. A reply that a watcher has claimed (claiming/<prefix>/<name>.<task id>.json.<pid>.<wake id>)
+# is still being delivered: it blocks the switch like an unread reply does.
+set_binding w11:t1 primavera
+mkdir -p "$AGENT_ROLES_STATE_DIR/claiming/w11-t1"
+jq -n '{name:"w11-t1-dev", status:"done", task_id:"t-1"}' \
+  >"$AGENT_ROLES_STATE_DIR/claiming/w11-t1/w11-t1-dev.t-1.json.4242.0b1b7b3c-0000-4000-8000-000000000001"
+printf '{broken' >"$AGENT_ROLES_STATE_DIR/claiming/w11-t1/w11-t1-qa.t-2.json.4242.0b1b7b3c-0000-4000-8000-000000000002"
+: >"$HERDR_LOG"
+if LIST_BODY='{"result":{"agents":[]}}' "$ar" orchestrator --team core >"$tmp/out" 2>"$tmp/err"; then
+  fail 'a claimed reply did not block the switch'
+else
+  err=$(cat "$tmp/err")
+  [[ $err == *'reply being delivered: w11-t1-dev'* && $err == *'reply being delivered (unreadable): w11-t1-qa'* && $err == *'agent-role --stop'* ]] &&
+    pass 'a claiming/ reply blocks the team switch, readable or not' || fail "claiming blocker text: $err"
+fi
+[[ $(bound_team w11:t1) == primavera && ! -s $HERDR_LOG ]] &&
+  pass 'the refusal for a claimed reply changes nothing' || fail 'switch side effects with a claimed reply'
+rm -f "$AGENT_ROLES_STATE_DIR/claiming/w11-t1"/*
+rmdir "$AGENT_ROLES_STATE_DIR/claiming/w11-t1" "$AGENT_ROLES_STATE_DIR/claiming" 2>/dev/null || true
+
 # 4. Active agents/tasks in another tab (w11:t2) do NOT block switching w11:t1.
 mkdir -p "$AGENT_ROLES_STATE_DIR/pending/w11-t2" "$AGENT_ROLES_STATE_DIR/replies/w11-t2"
 jq -n --argjson pid "$p_here" --arg started "$(proc_started "$p_here")" \

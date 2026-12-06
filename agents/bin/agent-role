@@ -87,6 +87,9 @@
 #   AGENT_ROLES_PRESET  preset for roles that are not pinned, when no --preset
 #   AGENT_ROLES_PI_DIR  Pi agent dir of role agents
 #                       (default ~/.local/state/agent-roles/pi-agent)
+#   AGENT_ROLES_STATE_DIR  state root for tabs, pending tasks and replies
+#                       (default ~/.local/state/agent-roles). Every pane that
+#                       agent-role starts gets this value.
 #
 # Role agents do not use your Pi agent dir (~/.pi/agent). They use their own,
 # so Pi does not find your extensions, packages, skills and prompts there.
@@ -102,14 +105,38 @@ here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 roles_dir=${AGENT_ROLES_DIR:-$here/../roles}
 config=${AGENT_ROLES_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-roles/config.json}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/agent-roles
-agent_dir=${AGENT_ROLES_PI_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-roles/pi-agent}
-user_dir=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}
+# An absolute, normalized path, made by the text alone (no link is followed), as
+# Node's path.resolve does for the extensions: a relative path is taken from the
+# dir where this script starts, empty and "." segments go, and ".." removes the
+# segment before it (at the root it does nothing). The root is "/". A relative
+# path starts at the physical working dir (pwd -P), as Node's process.cwd() does,
+# also when the shell entered the dir through a link. A pane that
+# agent-role starts has another cwd (--cwd), so a relative state dir would point
+# to another place for the worker than for the caller.
+norm_path() { # path
+  local p=$1 seg result=""
+  local -a segs stack=()
+  case $p in /*) ;; *) p=$(pwd -P)/$p ;; esac
+  IFS=/ read -ra segs <<<"$p"
+  for seg in "${segs[@]}"; do
+    case $seg in
+      "" | .) ;;
+      ..) if ((${#stack[@]} > 0)); then unset "stack[$((${#stack[@]} - 1))]"; fi ;;
+      *) stack+=("$seg") ;;
+    esac
+  done
+  for seg in ${stack[@]+"${stack[@]}"}; do result+=/$seg; done
+  printf '%s' "${result:-/}"
+}
+
+agent_dir=$(norm_path "${AGENT_ROLES_PI_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-roles/pi-agent}")
+user_dir=$(norm_path "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}")
 [[ $user_dir != "$agent_dir" ]] || user_dir=$HOME/.pi/agent
 # One JSON file for each running role agent: role, preset, model, session.
 meta=$agent_dir/role-agents
 # Async replies (see pi/extensions): pending/, replies/ and handled/ hold one
 # JSON file for each task. Each has a directory for the tab prefix.
-state_root=${AGENT_ROLES_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-roles}
+state_root=$(norm_path "${AGENT_ROLES_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-roles}")
 # One guard file for each running --here client, keyed by its pane. It is
 # written before the client starts, so it does not depend on herdr naming the
 # agent or on the agent state file.
@@ -177,16 +204,29 @@ here_agent_ready() { # pane kind name
       ((.name // "") == "" or .name == $n))'
 }
 
-# Remove the pending marker and the reply files of an agent. Run it when the
-# agent stops or starts again: nobody waits for its old task any more.
-forget_task() { # name
+# The tab prefix under which an agent keeps its task files, or empty (also
+# when the name or the prefix is not one safe path component).
+task_prefix() { # name
   local p
+  safe_component "$1" || return 0
   p=$(agent_prefix "$1")
   if [[ -z $p && -n $tab ]]; then p=$(tab_prefix "$tab"); fi
-  [[ -n $p ]] || return 0
-  rm -f "$state_root/pending/$p/$1.json" "$state_root/replies/$p/$1".* \
-    "$state_root/handled/$p/$1".*
+  if [[ -n $p ]] && safe_component "$p"; then printf '%s' "$p"; fi
 }
+
+# Remove the task files of an agent: the markers (pending/ and sync/, one file
+# for each task id, and the older <name>.json), the replies, the replies that a
+# watcher has claimed and not yet handled (claiming/), the handled files and the
+# ready file. Run it when the agent stops: nobody waits for its
+# old task any more. The caller holds the lock of the agent, so a --prompt that
+# runs now does not write a marker that we remove, or the other way round.
+remove_task_files() { # name prefix
+  rm -f "$state_root/pending/$2/$1.json" "$state_root/pending/$2/$1".*.json \
+    "$state_root/sync/$2/$1".*.json "$state_root/replies/$2/$1".* \
+    "$state_root/claiming/$2/$1".* \
+    "$state_root/handled/$2/$1".* "$state_root/ready/$2/$1.json"
+}
+
 
 here_key() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
 
@@ -242,9 +282,14 @@ here_guard_any_live() {
 # guard holds that name: naming can still be pending. Run for every name before
 # any pane closes.
 stop_guard() { # name
-  local n=$1 st=$meta/$1.json is_here=0 out pane code
+  safe_component "$1" || die "bad agent name: $1"
+  local n=$1 st=$meta/$1.json is_here=0 out pane code f any_guard=0
   if [[ -f $st && $(jq -r '.where // empty' "$st" 2>/dev/null || true) == here ]]; then is_here=1; fi
-  ((is_here)) || compgen -G "$here_dir/*.json" >/dev/null || return 0
+  # A quoted glob, not compgen: a minimal bash can be built without it.
+  for f in "$here_dir"/*.json; do
+    [[ -e $f || -L $f ]] && { any_guard=1; break; }
+  done
+  ((is_here || any_guard)) || return 0
   if out=$(herdr agent get "$n" 2>&1); then
     if ((is_here)); then
       die "$n was started with --here. Exit its client, then resume with:" \
@@ -263,20 +308,26 @@ stop_guard() { # name
 }
 
 stop_agent() {
-  local name=$1 out pane
+  local name=$1 out pane p
   stop_guard "$name"
-  if ! out=$(herdr agent get "$name" 2>&1); then
+  # The lock comes first: if another --prompt holds it, nothing is stopped.
+  p=$(task_prefix "$name")
+  if [[ -n $p ]]; then acquire_task_lock "$state_root/locks/$p/$name.lock"; fi
+  # 9>&-: the commands under the lock do not get fd 9, so they cannot keep it.
+  if ! out=$(herdr agent get "$name" 2>&1 9>&-); then
     [[ $(jq -r '.error.code? // empty' <<<"$out" 2>/dev/null) == agent_not_found ]] ||
       die "cannot stop $name: $out"
-    forget_task "$name"
+    if [[ -n $p ]]; then remove_task_files "$name" "$p"; fi
     rm -f "$meta/$name.json"
+    release_task_lock
     jq -nc --arg name "$name" '{stopped: $name, note: "no such agent, nothing to stop"}'
     return 0
   fi
   pane=$(jq -er '.result.agent.pane_id' <<<"$out") || die "no pane for agent: $name"
-  herdr pane close "$pane" >/dev/null
-  forget_task "$name"
+  herdr pane close "$pane" >/dev/null 9>&-
+  if [[ -n $p ]]; then remove_task_files "$name" "$p"; fi
   rm -f "$meta/$name.json"
+  release_task_lock
   jq -nc --arg name "$name" --arg pane "$pane" '{stopped: $name, closed_pane: $pane}'
 }
 
@@ -335,38 +386,338 @@ here_helper() { # temp_state_file
   rm -f "$1"
 }
 
+# One safe path component: letters, digits, ".", "_" and "-", and it does not
+# start with "." or "-". It cannot be ".." or hold a "/".
+safe_component() { # value
+  local re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+  [[ $1 =~ $re ]]
+}
+
+# 0 when a reply to a task for this agent is certain to wake the caller: the
+# caller has a live watcher (orch-wake.ts of this tab, with its file and pid),
+# and the agent is a task agent that has role-reply.ts and a live ready file. A
+# stale AGENT_ROLES_ASYNC of a session that is gone, a worker that herdr
+# restored without role-reply.ts, or another tab: not ready.
+# prompt_agent can run where set -e is off, so every check returns on its own.
+#
+# A live pid is not enough: pids are reused. Both files also hold the start time
+# of their process (ps lstart). The watcher file holds the token that the
+# watcher exported to its session, and the exact session id (empty matches
+# empty). The ready file holds the launch id that agent-role gave this launch
+# of the worker (state file launch_id), so a file of an older launch of the same
+# name is not ready.
+async_ready() { # name prefix
+  local n=$1 p=$2 wpid=${AGENT_ROLES_ASYNC_PID:-} wf rf rpid wstart rstart mlaunch
+  [[ ${AGENT_ROLES_ASYNC:-} == 1 ]] || return 1
+  [[ -n ${AGENT_ROLES_ASYNC_PREFIX:-} && $AGENT_ROLES_ASYNC_PREFIX == "$p" ]] || return 1
+  [[ $wpid =~ ^[1-9][0-9]*$ ]] && kill -0 "$wpid" 2>/dev/null || return 1
+  [[ -n ${AGENT_ROLES_ASYNC_TOKEN:-} ]] || return 1
+  wf=$state_root/watchers/$p/$wpid.json
+  [[ -f $wf ]] || return 1
+  wstart=$(proc_started "$wpid")
+  [[ -n $wstart ]] || return 1
+  jq -e --argjson pid "$wpid" --arg start "$wstart" --arg tok "$AGENT_ROLES_ASYNC_TOKEN" \
+    --arg s "${AGENT_ROLES_ASYNC_SESSION:-}" \
+    '.pid == $pid and .proc_start == $start and .token == $tok and (.session_id // "") == $s' \
+    "$wf" >/dev/null 2>&1 || return 1
+  [[ $(jq -r '.chat // false' "$meta/$n.json" 2>/dev/null) == false ]] || return 1
+  [[ $(jq -r 'if .reply_ext == false then "false" else "true" end' "$meta/$n.json" 2>/dev/null) == true ]] || return 1
+  rf=$state_root/ready/$p/$n.json
+  [[ -f $rf ]] || return 1
+  rpid=$(jq -er --arg n "$n" 'select(.name == $n) | .pid | select(type == "number" and . > 0 and . == floor)' "$rf" 2>/dev/null) || return 1
+  kill -0 "$rpid" 2>/dev/null || return 1
+  rstart=$(proc_started "$rpid")
+  [[ -n $rstart ]] || return 1
+  jq -e --arg start "$rstart" '.proc_start == $start' "$rf" >/dev/null 2>&1 || return 1
+  mlaunch=$(jq -r '.launch_id // empty' "$meta/$n.json" 2>/dev/null || true)
+  [[ -z $mlaunch ]] || jq -e --arg l "$mlaunch" '.launch_id == $l' "$rf" >/dev/null 2>&1
+}
+
+# Why the lock is held for so long: an async or plain prompt holds it from the
+# check to the end of the prompt (it returns at once); a --wait prompt holds it
+# to the end of the sync marker write (the call blocks for minutes).
+#
+# The reservation of an agent: locks/<prefix>/<name>.lock is a file with an
+# exclusive flock(2) lock, held by one command at a time (see below). Every
+# dispatch to an agent with a state file takes it: it
+# guards the check and the marker write, and for a plain prompt also the call
+# to herdr. --stop takes it too. An async prompt leaves a marker of its own
+# task, pending/<prefix>/<name>.<task id>.json, and a --wait prompt one in
+# sync/<prefix>/<name>.<task id>.json (a worker of an older version reads only
+# pending/, and must not take a --wait call for a task). The marker holds the
+# agent while the task runs, so the lock goes before the prompt. A file for
+# each task id means that one task never removes the marker of another. A lock
+# that stays busy for AGENT_ROLES_LOCK_TRIES times 0.05 s stops the command (the
+# tests make it short).
+#
+# The lock is a kernel lock, flock(2), on the open file <state>/locks/<prefix>/
+# <name>.lock (orch-wake.ts takes the same lock for the replies of a worker):
+# - Take: open the file on fd 9 (exec 9>>file), then ask for LOCK_EX | LOCK_NB
+#   through perl (python3 if there is no perl). The lock belongs to the open file
+#   description, so it stays after perl exits, as long as fd 9 is open.
+# - Release: close fd 9. The kernel also releases it when the process exits, and
+#   when it is killed (SIGKILL): there is no stale lock, no reaper, no timeout.
+# - Never remove the file: every contender must lock the same inode.
+# - A child of ours must not keep the lock: a command that runs under the lock
+#   gets 9>&- (herdr, below), so it cannot outlive it with fd 9.
+# The file is in locks/, not in pending/, so pending/ has only the markers.
+prompt_lock="" prompt_sync_marker=""
+
+# Ask for the exclusive lock on fd $1 without waiting. 0: got it. 11: another
+# holder has it. 2: no perl and no python3.
+flock_nb() { # fd
+  if command -v perl >/dev/null 2>&1; then
+    perl -e 'use Fcntl ":flock"; open(my $fh, ">&=", $ARGV[0]) or die $!; flock($fh, LOCK_EX | LOCK_NB) or exit 11;' "$1"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(11)' "$1"
+  else
+    return 2
+  fi
+}
+
+acquire_task_lock() { # lock_file
+  local lock=$1 i rc tries=${AGENT_ROLES_LOCK_TRIES:-100}
+  mkdir -p "${lock%/*}" || die "cannot create ${lock%/*}"
+  [[ -w ${lock%/*} ]] || die "cannot write ${lock%/*}, so the agent is not reserved. Nothing was changed."
+  exec 9>>"$lock" || die "cannot open the lock file $lock"
+  for ((i = 0; i < tries; i++)); do
+    rc=0
+    flock_nb 9 || rc=$?
+    case $rc in
+      0)
+        prompt_lock=$lock
+        # The EXIT trap closes it on every exit; the kernel does when we die.
+        trap prompt_cleanup EXIT
+        return 0 ;;
+      11) sleep 0.05 ;;
+      *) exec 9>&-; die "cannot lock $lock: agent-role needs perl or python3 for flock" ;;
+    esac
+  done
+  exec 9>&-
+  die "another agent-role command holds the lock $lock."
+}
+
+# Release the lock: close fd 9. The file stays (every contender locks the same
+# inode).
+release_task_lock() {
+  prompt_lock=""
+  exec 9>&-
+}
+
+# Remove the marker of a --wait call: the file of its own task id, so no other
+# task can lose its marker.
+release_sync_marker() {
+  local m=$prompt_sync_marker
+  prompt_sync_marker=""
+  [[ -z $m ]] || rm -f "$m"
+}
+
+# The EXIT trap of a dispatch (a global state: bash removes the locals first).
+prompt_cleanup() {
+  if [[ -n $prompt_lock ]]; then exec 9>&-; fi
+  release_sync_marker || true
+}
+
+# The owner (caller_session) of a JSON file, or empty.
+record_owner() { # file
+  jq -r '.caller_session | strings' "$1" 2>/dev/null || true
+}
+
+# Stop when the agent has a pending task (for any call, also --wait: a second
+# task would run on top of the first), or an unread reply that belongs to
+# another session. A task is a file <name>.json (an older agent-role) or
+# <name>.<task id>.json in pending/, or <name>.<task id>.json in sync/. A reply
+# is unread in replies/, and also in claiming/ (a watcher has claimed it for a
+# wake that is not yet in the session: it goes back to replies/ if the wake
+# fails). Change nothing.
+# The files of a claim are <name>.json.<pid>.<token>.<wake id> and
+# <name>.<task id>.json.<pid>.<token>.<wake id>.
+check_task_free() { # name prefix caller_session
+  local n=$1 p=$2 me=$3 f
+  for f in "$state_root/pending/$p/$n.json" "$state_root/pending/$p/$n".*.json \
+    "$state_root/sync/$p/$n".*.json; do
+    if [[ -e $f || -L $f ]]; then
+      die "$n has a pending task ($f). Not sending. Wait for it, or clear it with:" \
+        "agent-role --stop $n"
+    fi
+  done
+  if f=$(find_unread "$n" "$p" "$me" 0); then
+    die "$n has an unread reply that belongs to another session ($f)." \
+      "Not sending. Wait for that session, or clear it with: agent-role --stop $n"
+  fi
+}
+
+# Find an unread reply of an agent; print its file and return 0, or return 1. A
+# reply moves between replies/ and claiming/ while we look (orch-wake.ts claims
+# it for a wake, and gives it back when the wake fails, and waits 1.5 s before it
+# claims it again). One scan of each dir in one order can miss a reply that moves
+# the other way between the two scans. So the scan is replies/, claiming/, and
+# replies/ again: a reply that moves from replies/ to claiming/ during the first
+# pass is in the second, and one that moves back during the second is in the
+# third. With owner mode (caller session $3): only a reply of another session
+# counts (one that has an owner and not ours); with $4 = 1 (legacy only, any
+# owner): only the <name>.json reply and its claim count.
+# AGENT_ROLES_SCAN_PAUSE (seconds) waits between the passes: the tests make it
+# long, to move a file in between.
+# The caller holds the lock of the agent, and orch-wake.ts moves a reply only
+# under the same lock, so for this version of the watcher one scan would do. The
+# three passes are for a watcher of an older version, that does not take it.
+find_unread() { # name prefix caller_session legacy_only
+  local n=$1 p=$2 me=$3 legacy=$4 pass f other
+  local -a files
+  for pass in 1 2 3; do
+    if ((pass == 2)); then
+      if ((legacy)); then files=("$state_root/claiming/$p/$n".json.*)
+      else files=("$state_root/claiming/$p/$n".json.* "$state_root/claiming/$p/$n".*.json.*); fi
+    elif ((legacy)); then files=("$state_root/replies/$p/$n.json")
+    else files=("$state_root/replies/$p/$n.json" "$state_root/replies/$p/$n".*.json); fi
+    for f in "${files[@]}"; do
+      [[ -f $f ]] || continue
+      if ((legacy)); then printf '%s' "$f"; return 0; fi
+      other=$(record_owner "$f")
+      if [[ -n $other && $other != "$me" ]]; then printf '%s' "$f"; return 0; fi
+    done
+    if [[ -n ${AGENT_ROLES_SCAN_PAUSE:-} ]] && ((pass < 3)); then sleep "$AGENT_ROLES_SCAN_PAUSE"; fi
+  done
+  return 1
+}
+
+# Remove the old handled reply of an older agent-role: <name>.md and
+# handled/<name>.json, which no task id names. Only with proof that it was
+# handled (handled/<name>.json is there), and not when it is unread (a .json in
+# replies/) or being delivered (a claim in claiming/), and not when another
+# session owns it. The files of a task with an id (<name>.<task id>.md,
+# handled/<name>.<task id>.json) stay: a wake that is still queued reads its .md
+# after the next task went out. --stop removes them all.
+clear_handled() { # name prefix caller_session
+  local n=$1 p=$2 me=$3 other h=$state_root/handled/$p/$1.json md=$state_root/replies/$p/$1.md
+  [[ -f $h ]] || return 0
+  # Not unread, and not being delivered: three scans, see find_unread.
+  if find_unread "$n" "$p" "$me" 1 >/dev/null; then return 0; fi
+  other=$(record_owner "$h")
+  [[ -z $other || $other == "$me" ]] || return 0
+  rm -f "$h" "$md" || die "cannot remove the old reply files of $n"
+}
+
+# Write the pending marker of a task: a new temp file, then mv.
+write_pending_marker() { # file prefix name mode task_id caller_session caller_pane
+  local file=$1 n=$3 mode=$4 id=$5 session=$6 pane=$7 tmp
+  mkdir -p "${file%/*}" || die "cannot create ${file%/*}"
+  tmp=$(mktemp "${file%/*}/.$n.tmp.XXXXXX") ||
+    die "cannot create a temporary file in ${file%/*}"
+  if ! jq -nc --arg name "$n" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg mode "$mode" \
+    --arg task_id "$id" --arg session "$session" --arg pane "$pane" \
+    '{name: $name, started_at: $at, task_id: $task_id, mode: $mode}
+      + (if $session != "" then {caller_session: $session} else {} end)
+      + (if $pane != "" then {caller_pane: $pane} else {} end)' >"$tmp"; then
+    rm -f "$tmp"
+    die "cannot write the pending marker: $file"
+  fi
+  mv "$tmp" "$file" || { rm -f "$tmp"; die "cannot write the pending marker: $file"; }
+}
+
 # Give the task on stdin to the agent. The task goes to herdr as one argument,
 # and no shell reads it.
 prompt_agent() { # name [herdr option...]
-  local name=$1 task opt p marker="" sync=0 rc
+  local name=$1 task opt p="" marker="" sync=0 rc task_id="" mode=plain target_pane="" target=$1
+  local orig_launch_id orig_pane cur_launch_id cur_pane cur_p
+  local caller_session=${AGENT_ROLES_ASYNC_SESSION:-} caller_pane=$self
   shift
+  safe_component "$name" || die "bad agent name: $name"
   [[ ! -t 0 ]] || die "give the task on stdin: agent-role --prompt $name <<'TASK'"
   task=$(cat)
   [[ -n ${task//[[:space:]]/} ]] || die "the task for $name is empty"
   for opt in "$@"; do [[ $opt != --wait ]] || sync=1; done
-  # Async: the orchestrator ended its turn after this call, and the role-reply
-  # extension of the agent writes a reply file when the task ends. The marker
-  # tells the agent that someone waits. Only an orchestrator with the orch-wake
-  # extension sets AGENT_ROLES_ASYNC, and a call with --wait is a sync call.
-  # A chat agent and an agent without a state file get no marker.
-  if [[ ${AGENT_ROLES_ASYNC:-} == 1 && $sync == 0 ]] &&
-    p=$(agent_prefix "$name") && [[ -n $p ]] &&
-    [[ $(jq -r '.chat // false' "$meta/$name.json") == false ]]; then
-    marker=$state_root/pending/$p/$name.json
-    rm -f "$state_root/replies/$p/$name".* "$state_root/handled/$p/$name".*
-    mkdir -p "${marker%/*}"
-    jq -nc --arg name "$name" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      '{name: $name, started_at: $at}' >"$marker.tmp" && mv "$marker.tmp" "$marker"
+  # Every dispatch to an agent with a state file is serialized by the lock of
+  # the agent, and refused while the agent has a pending task or an unread
+  # reply of another session:
+  # - async: the orchestrator ends its turn after this call, and the role-reply
+  #   extension of the agent writes a reply file when the task ends. The marker
+  #   (mode async) tells the agent that someone waits. Only an orchestrator with
+  #   a live orch-wake watcher can be woken (see async_ready), and only an agent
+  #   that can write a reply (a task agent with role-reply.ts, running).
+  # - --wait: a marker of mode sync, in sync/ (a worker of an older version
+  #   reads only pending/), holds the agent while the call runs, so no other
+  #   call slips in. It is removed when this call ends. role-reply.ts never
+  #   sees it, and the watchdog ignores it.
+  # - otherwise: the lock holds through the call to herdr, which returns at
+  #   once. No marker.
+  # An agent without a state file is not reserved.
+  p=$(agent_prefix "$name")
+  if [[ -n $p ]]; then
+    safe_component "$p" || die "bad tab prefix in the state file of $name: $p"
+    # Who the worker is, before the lock: the tab prefix (it names the lock and
+    # every state dir), the launch and the pane.
+    orig_launch_id=$(jq -r '.launch_id // ""' "$meta/$name.json" 2>/dev/null || true)
+    orig_pane=$(jq -r '.pane // ""' "$meta/$name.json" 2>/dev/null || true)
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    acquire_task_lock "$state_root/locks/$p/$name.lock"
+    # We may have waited for the lock, and a --stop (and a new launch under the
+    # same name) may have had it first. The worker must be the one that we
+    # looked at: same state file, same tab prefix, same launch, same pane. If
+    # not, fail closed: no marker, no prompt.
+    [[ -f $meta/$name.json && -r $meta/$name.json ]] ||
+      die "$name was stopped (state file is gone). Not sending."
+    cur_launch_id=$(jq -r '.launch_id // ""' "$meta/$name.json" 2>/dev/null) ||
+      die "cannot read the state file of $name. Not sending."
+    cur_pane=$(jq -r '.pane // ""' "$meta/$name.json" 2>/dev/null) ||
+      die "cannot read the state file of $name. Not sending."
+    cur_p=$(agent_prefix "$name")
+    if [[ $cur_p != "$p" || $cur_launch_id != "$orig_launch_id" || $cur_pane != "$orig_pane" ]]; then
+      die "$name was replaced while waiting for its lock (was $p/${orig_pane:-none}, now ${cur_p:-none}/${cur_pane:-none}). Not sending."
+    fi
+    check_task_free "$name" "$p" "$caller_session"
+    if ((sync)); then mode=sync
+    elif async_ready "$name" "$p"; then mode=async
+    fi
+    if [[ $mode != plain ]]; then
+      task_id=$(printf '%s-%s-%s' "$(date +%s)" "$$" "$RANDOM$RANDOM")
+      if [[ $mode == async ]]; then
+        clear_handled "$name" "$p" "$caller_session"
+        marker=$state_root/pending/$p/$name.$task_id.json
+        write_pending_marker "$marker" "$p" "$name" async "$task_id" "$caller_session" "$caller_pane"
+      else
+        # Send to the pane of this worker, not to its name: a name can name
+        # another worker after a stop and a new launch, a pane id is gone when
+        # the pane is closed (herdr then refuses the prompt). Without a pane id
+        # there is nothing to bind to: fail closed, before any marker.
+        target_pane=$(jq -er '.pane | select(type == "string" and length > 0)' "$meta/$name.json" 2>/dev/null || true)
+        [[ -n $target_pane ]] ||
+          die "cannot read the pane id of $name. Refusing --wait without a bound pane."
+        target=$target_pane
+        prompt_sync_marker=$state_root/sync/$p/$name.$task_id.json
+        write_pending_marker "$prompt_sync_marker" "$p" "$name" sync "$task_id" "" ""
+        # A --wait call blocks until the task ends, so the lock cannot be held
+        # through the prompt: it is held through the publication of the sync
+        # marker, which then holds the agent. --stop takes the same lock, and
+        # removes that marker. If it ran between the release and the prompt, the
+        # marker is gone: do not send the task to an agent that was stopped.
+        release_task_lock
+        [[ -f $prompt_sync_marker ]] ||
+          die "$name was stopped while the task was prepared. Not sending."
+      fi
+    fi
   fi
   rc=0
-  herdr agent prompt "$name" "$task" "$@" || rc=$?
-  if [[ -n $marker ]]; then
-    if ((rc == 0)); then
-      echo "agent-role: async. Do not wait for $name. End your turn now." \
-        "A message wakes you when $name replies." >&2
-    else
-      rm -f "$marker"
-    fi
+  # (A --wait prompt goes to the pane id of the worker: see above.)
+  # An async or a plain prompt returns at once, so the lock is held through the
+  # submission: --stop (and so a stop and a new launch of the same name) waits
+  # until the task is sent, and cannot remove the marker before it. The old
+  # command then cannot prompt a new worker and print a hint without a marker.
+  # 9>&-: herdr does not get fd 9, so it cannot keep the lock after we release it.
+  herdr agent prompt "$target" "$task" "$@" 9>&- || rc=$?
+  # The file of our own task id: no other task can lose its marker.
+  if [[ -n $marker ]] && ((rc != 0)); then rm -f "$marker"; fi
+  release_task_lock
+  release_sync_marker
+  if [[ -n $marker ]] && ((rc == 0)); then
+    echo "agent-role: async. Do not wait for $name. End your turn now." \
+      "A message wakes you when $name replies." >&2
   fi
   return "$rc"
 }
@@ -566,6 +917,7 @@ warn_families() {
 
 # Switch a running agent to another model with the Pi command /model.
 set_model() { # name preset
+  safe_component "$1" || die "bad agent name: $1"
   local name=$1 st=$meta/$1.json role model m i f n0
   need_herdr
   [[ -f $st ]] || die "no role agent $name (agent-role --models lists them)"
@@ -630,6 +982,7 @@ last_model_change() {
 
 # Stop an agent and start it again in a new pane on the same session.
 restart() { # name [start option...]
+  safe_component "$1" || die "bad agent name: $1"
   local name=$1 st=$meta/$1.json role preset want="" saved
   need_herdr
   [[ -f $st ]] || die "no role agent $name (agent-role --models lists them)"
@@ -787,6 +1140,12 @@ load_exts
 prefix=${tab:-w}
 prefix=$(printf "%s" "${prefix//:/-}" | tr "[:upper:]" "[:lower:]")
 name=${name:-$prefix-$(if [[ $role == orchestrator ]]; then echo orch; else echo "$role"; fi)}
+# Check the name and the prefix before anything reads or removes a state file:
+# both become path components under the state dir. herdr takes the same names.
+name_re='^[a-z][a-z0-9_-]{0,31}$'
+[[ $name =~ $name_re ]] ||
+  die "agent name '$name' is not valid for herdr (want $name_re)"
+safe_component "$prefix" || die "the tab id gives a bad prefix: $prefix"
 
 # One prompt file. Task mode: base rules, the orchestrator rules (_task.md), then
 # the role. Chat mode: base rules, the role, then the chat rules (_chat.md) last,
@@ -817,10 +1176,17 @@ fi
 
 # No -ne here: some Pi installs refuse it. The role agent dir does the same
 # job (see the header), with and without such an install.
+orch_wake_ext=${AGENT_ROLES_EXT_DIR:-$here/../pi/extensions}/orch-wake.ts
 if [[ $role == orchestrator ]]; then
   args=()
   if [[ $client == pi ]]; then
-    args=(-e "${AGENT_ROLES_EXT_DIR:-$here/../pi/extensions}/orch-wake.ts" --append-system-prompt "$prompt")
+    if [[ -f $orch_wake_ext ]]; then
+      args=(-e "$orch_wake_ext")
+    else
+      echo "agent-role: note: $orch_wake_ext is missing, so $name does not" \
+        "wake when an agent replies (wait for each task with --wait)." >&2
+    fi
+    args+=(--append-system-prompt "$prompt")
   else
     args=(--append-system-prompt-file "$prompt")
   fi
@@ -830,10 +1196,14 @@ fi
 [[ -z $model ]] || args+=(--model "$(if [[ $client == claude ]]; then echo "${model#anthropic/}"; else echo "$model"; fi)")
 # Task mode: the agent writes a reply file when a task ends (see
 # pi/extensions/role-reply.ts). A chat agent talks with a person and does not.
+# reply_ext records that it is attached: --prompt sends an async marker only
+# to an agent that writes the reply file.
 role_reply_ext=${AGENT_ROLES_EXT_DIR:-$here/../pi/extensions}/role-reply.ts
+reply_ext=0
 if [[ $role != orchestrator ]] && ((!chat)); then
   if [[ -f $role_reply_ext ]]; then
     args=(-e "$role_reply_ext" "${args[@]}")
+    reply_ext=1
   else
     echo "agent-role: note: $role_reply_ext is missing, so $name does not" \
       "write reply files (the orchestrator then waits for it)." >&2
@@ -854,6 +1224,10 @@ fi
 prepare_agent_dir() {
   local f s=$agent_dir/settings.json u=$user_dir/settings.json cur=/dev/null
   mkdir -p "$agent_dir"
+  # Mark the dir for good. A pane that herdr restores has no environment, so
+  # orch-wake.ts finds a role agent session by this file in a parent dir.
+  printf '%s\n' "Pi agent dir of agent-role worker agents. orch-wake.ts stays off here." \
+    >"$agent_dir/.agent-roles-worker-dir" || die "cannot write $agent_dir/.agent-roles-worker-dir"
   for f in auth.json models.json keybindings.json trust.json AGENTS.md; do
     if [[ -e $user_dir/$f ]]; then
       # Change a link only when it is wrong: a Pi that starts must not find
@@ -910,12 +1284,24 @@ warn_project_extensions() {
 
 # The environment of the pane. The role-reply extension needs the name, the tab
 # prefix and the mode. A reused pane gets the same values with export.
+# Each launch of a worker has its own id. role-reply.ts copies it into its ready
+# file, and the state file keeps it: a ready file of an older launch of the
+# same name does not count. An orchestrator has none.
+launch_id=""
+[[ $role == orchestrator ]] || launch_id=$(printf '%s-%s-%s' "$(date +%s)" "$$" "$RANDOM$RANDOM")
 pane_env=("PI_CODING_AGENT_DIR=$agent_dir" "AGENT_ROLE_NAME=$name"
-  "AGENT_ROLE_PREFIX=$prefix" "AGENT_ROLE_MODE=$(if ((chat)); then echo chat; else echo task; fi)")
+  "AGENT_ROLE_PREFIX=$prefix" "AGENT_ROLE_MODE=$(if ((chat)); then echo chat; else echo task; fi)"
+  "AGENT_ROLE_LAUNCH_ID=$launch_id")
 if [[ $role == orchestrator ]]; then
-  pane_env=("PI_CODING_AGENT_DIR=$user_dir" "AGENT_ROLE_NAME=" "AGENT_ROLE_MODE=" "AGENT_ROLE_PREFIX=$prefix")
+  pane_env=("PI_CODING_AGENT_DIR=$user_dir" "AGENT_ROLE_NAME=" "AGENT_ROLE_MODE=" "AGENT_ROLE_PREFIX=$prefix"
+    "AGENT_ROLE_LAUNCH_ID=")
 fi
-[[ -z ${AGENT_ROLES_STATE_DIR:-} ]] || pane_env+=("AGENT_ROLES_STATE_DIR=$AGENT_ROLES_STATE_DIR")
+# The extensions use the state root that this script uses. The async variables
+# are empty: only orch-wake.ts of this pane sets them, so a worker or a new
+# orchestrator never inherits those of its caller.
+pane_env+=("AGENT_ROLES_STATE_DIR=$state_root" "AGENT_ROLES_ASYNC="
+  "AGENT_ROLES_ASYNC_PREFIX=" "AGENT_ROLES_ASYNC_PID=" "AGENT_ROLES_ASYNC_TOKEN="
+  "AGENT_ROLES_ASYNC_SESSION=")
 pane_env_args=()
 for e in "${pane_env[@]}"; do pane_env_args+=(--env "$e"); done
 
@@ -944,8 +1330,6 @@ fi
 if ((in_pane)); then
   [[ -t 0 && -t 1 ]] ||
     die "--here starts the client in this pane, so it needs a terminal (stdin and stdout)"
-  [[ $name =~ ^[a-z][a-z0-9_-]{0,31}$ ]] ||
-    die "agent name '$name' is not valid for herdr (want ^[a-z][a-z0-9_-]{0,31}$)"
 fi
 if [[ -n $switch_from ]]; then
   check_tab_idle "$tab" "$switch_from" "$team" || exit 1
@@ -968,6 +1352,8 @@ fi
 if herdr agent get "$name" >/dev/null 2>&1; then
   die "agent $name exists; use --name, or run: agent-role --stop $name"
 fi
+# The new agent is not ready until its own role-reply.ts says so.
+rm -f "$state_root/ready/$prefix/$name.json"
 
 [[ $role == orchestrator ]] || prepare_agent_dir
 if [[ $client == pi && -n $model ]]; then check_model "$model" "$cwd"; fi
@@ -999,8 +1385,9 @@ if ((in_pane)); then
   jq -n --arg name "$name" --arg role "$role" --arg preset "$preset" --arg model "$model" \
     --arg pane "$self" --arg where here --arg cwd "$cwd" --arg session "$session" \
     --arg session_dir "$launch_dir" --arg team "$team" --arg client "$client" --arg tab "$tab" \
-    --argjson skip "$skip" --argjson chat "$chat" \
-    '{$name, $role, $preset, $model, $pane, $where, $cwd, $session, $tab, $skip, $team, $client, $session_dir, chat: ($chat == 1)}' \
+    --argjson skip "$skip" --argjson chat "$chat" --argjson reply_ext "$reply_ext" \
+    --arg launch_id "$launch_id" \
+    '{$name, $role, $preset, $model, $pane, $where, $cwd, $session, $tab, $skip, $team, $client, $session_dir, chat: ($chat == 1), reply_ext: ($reply_ext == 1), $launch_id}' \
     >"$meta_tmp"
   # The pane guard comes first: it holds from here on, whether or not herdr
   # ever names the agent or the state file is published. When teamed,
@@ -1184,8 +1571,9 @@ esac
 mkdir -p "$meta"
 jq -n --arg name "$name" --arg role "$role" --arg preset "$preset" --arg model "$model" \
   --arg pane "$pane" --arg where "$where" --arg cwd "$cwd" --arg session "$session" \
-  --arg session_dir "$launch_dir" --arg team "$team" --arg client "$client" --arg tab "$tab" --argjson skip "$skip" --argjson chat "$chat" \
-  '{$name, $role, $preset, $model, $pane, $where, $cwd, $session, $tab, $skip, $team, $client, $session_dir, chat: ($chat == 1)}' \
+  --arg session_dir "$launch_dir" --arg team "$team" --arg client "$client" --arg tab "$tab" --argjson skip "$skip" --argjson chat "$chat" --argjson reply_ext "$reply_ext" \
+  --arg launch_id "$launch_id" \
+  '{$name, $role, $preset, $model, $pane, $where, $cwd, $session, $tab, $skip, $team, $client, $session_dir, chat: ($chat == 1), reply_ext: ($reply_ext == 1), $launch_id}' \
   >"$meta/$name.json"
 tab_models | warn_families
 ((!focus)) || herdr agent focus "$name" >/dev/null

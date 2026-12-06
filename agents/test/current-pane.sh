@@ -775,6 +775,22 @@ else [[ $out == *--here* ]] && pass '--stop refuses while naming is pending' || 
 no_close && pass 'a pending launch closes no pane' || fail 'a pending launch closed a pane'
 [[ -e $here_dir ]] && pass 'a refused stop keeps the guard' || fail 'a refused stop removed the guard'
 
+# A bash built without compgen (a minimal Nix bash) must not skip the guard.
+# The function stands for a missing builtin: it fails like "command not found".
+reset_state
+write_marker wt-t2-orch caller "$live_pid"
+printf '%s' caller >"$AGENTS/wt-t2-orch"
+out=$(compgen() { return 127; }; export -f compgen; bash "$ar" --stop wt-t2-orch 2>&1) && rc=0 || rc=$?
+[[ $rc != 0 && $out == *--here* ]] && pass '--stop still refuses a guarded pane without compgen' ||
+  fail "stop without compgen: rc=$rc $out"
+no_close && pass 'no pane closes without compgen' || fail 'a guarded pane was closed without compgen'
+reset_state
+write_split_meta wt-t2-dev dev
+printf '%s' new-pane >"$AGENTS/wt-t2-dev"
+out=$(compgen() { return 127; }; export -f compgen; bash "$ar" --stop wt-t2-dev 2>&1) && rc=0 || rc=$?
+[[ $rc == 0 ]] && grep -q '^close new-pane' "$HERDR_LOG" &&
+  pass 'an ordinary --stop works without compgen' || fail "ordinary stop without compgen: rc=$rc $out"
+
 # A renamed agent in a guarded pane is guarded by its pane, not by its name.
 reset_state
 write_marker wt-t2-orch caller "$live_pid"

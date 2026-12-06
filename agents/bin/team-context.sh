@@ -110,7 +110,7 @@ check_tab_idle() { # tab from_team to_team
   local t=$1 from=$2 to=$3 pfx list_ok=0 seen_names="|"
   local -a blockers=()
   local f aname apane arole detail mtab mname mpane gname gpane gtab gpid
-  local lname lrole ltab lpid lteam ldir pdir rdir pname rname b
+  local lname lrole ltab lpid lteam ldir pdir sdir rdir cdir pname rname b
   pfx=$(tab_prefix "$t")
 
   # 1. Named running agents in this tab from Herdr.
@@ -227,6 +227,25 @@ check_tab_idle() { # tab from_team to_team
     fi
   fi
 
+  # A call with --wait holds its agent with a reservation in sync/ (not in
+  # pending/, so a worker of an older version never takes it for a task).
+  sdir=$state_root/sync/$pfx
+  if [[ -e $sdir || -L $sdir ]]; then
+    if [[ ! -d $sdir || ! -r $sdir ]]; then
+      blockers+=("unreadable waiting tasks directory: $sdir")
+    else
+      for f in "$sdir"/*.json; do
+        [[ -e $f || -L $f ]] || continue
+        if pname=$(jq -er '.name | select(type == "string" and length > 0)' "$f" 2>/dev/null); then
+          blockers+=("waiting task (--wait): $pname ($f)")
+        else
+          pname=${f##*/}; pname=${pname%.json}
+          blockers+=("waiting task (unreadable): $pname ($f)")
+        fi
+      done
+    fi
+  fi
+
   rdir=$state_root/replies/$pfx
   if [[ -e $rdir || -L $rdir ]]; then
     if [[ ! -d $rdir || ! -r $rdir ]]; then
@@ -239,6 +258,27 @@ check_tab_idle() { # tab from_team to_team
         else
           rname=${f##*/}; rname=${rname%.json}
           blockers+=("unread reply (unreadable): $rname ($f)")
+        fi
+      done
+    fi
+  fi
+
+  # A reply that a watcher claimed (orch-wake.ts moves it to claiming/ as
+  # <name>.<task id>.json.<pid>.<wake id>) and whose wake Pi has not yet written
+  # to the transcript: it is still unread, and goes back to replies/ if the wake
+  # fails.
+  cdir=$state_root/claiming/$pfx
+  if [[ -e $cdir || -L $cdir ]]; then
+    if [[ ! -d $cdir || ! -r $cdir ]]; then
+      blockers+=("unreadable claimed replies directory: $cdir")
+    else
+      for f in "$cdir"/*.json.*; do
+        [[ -e $f || -L $f ]] || continue
+        if rname=$(jq -er '.name | select(type == "string" and length > 0)' "$f" 2>/dev/null); then
+          blockers+=("reply being delivered: $rname ($f)")
+        else
+          rname=${f##*/}; rname=${rname%%.*}
+          blockers+=("reply being delivered (unreadable): $rname ($f)")
         fi
       done
     fi

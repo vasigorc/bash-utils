@@ -10,7 +10,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/agents" "$tmp/work"
 export PATH="$tmp/bin:$PATH"
 export AGENT_ROLES_CONFIG="$tmp/config.json" AGENT_ROLES_DIR="$root/agents/roles"
-export XDG_CACHE_HOME="$tmp/cache"
+export XDG_CACHE_HOME="$tmp/cache" XDG_STATE_HOME="$tmp/state"
+export AGENT_ROLES_STATE_DIR="$tmp/state/agent-roles"
 export AGENT_ROLES_PI_DIR="$tmp/pi-agent" PI_CODING_AGENT_DIR="$tmp/user-agent"
 export HERDR_ENV=1 HERDR_PANE_ID=caller HERDR_TAB_ID=wT:t2
 export AGENTS="$tmp/agents" HERDR_LOG="$tmp/herdr.log"

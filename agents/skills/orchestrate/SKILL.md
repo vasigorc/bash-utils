@@ -184,8 +184,8 @@ of its role file. The user can always tell you which model to use.
 | Switch the model | `agent-role --set-model <name> <preset>` |
 | Start again, same session | `agent-role --restart <name> [--preset <preset>]` |
 | Models of the tab | `agent-role --models` |
-| Give a task | `agent-role --prompt <name>`, with the task on stdin (see below). If it prints `async`, end your turn (see Waiting) |
-| Give a task and wait | `agent-role --prompt <name> --wait --timeout 300000`, with the task on stdin |
+| Give a task | `agent-role --prompt <name>`, with the task on stdin (see below), and no `--wait`. Check the exit status first: non-zero means that the dispatch failed. Inspect stderr and check the worker state before you retry, and do not assume that the task was sent (see Waiting). If it is zero, read stderr: the `async` hint means end your turn; no hint means the task was sent without a wake, so `herdr agent wait <name> --timeout 600000` (do not send it again) |
+| Give a task and wait (only when you know that the session has no async wake, for example Claude Code) | `agent-role --prompt <name> --wait --timeout 300000`, with the task on stdin. In a session that can have an async wake, `--wait` turns it off for that call |
 | Wait again | `herdr agent wait <name> --timeout 300000` |
 | Read result | `herdr agent read <name> --source recent-unwrapped --lines 300` |
 | Status | `herdr agent get <name>`, `herdr agent list` |
@@ -203,7 +203,10 @@ agent-role --prompt <name> <<'TASK'
 TASK
 ```
 
-Add `--wait --timeout 300000` for a foreground wait (see Waiting).
+Leave out `--wait` when an async wake might be there, and check the exit status
+and then the stderr of `agent-role --prompt` (see Waiting). Pass `--wait --timeout 300000` up front
+only when you know that the session has no async wake, for example Claude Code
+or a session that is not async.
 
 - Keep the quotes in `<<'TASK'`. Then the shell changes nothing in the task.
 - Do not put a line that is only `TASK` in the task.
@@ -226,14 +229,35 @@ Add `--wait --timeout 300000` for a foreground wait (see Waiting).
 
 ## Waiting
 
-There are two ways. Give the task with `agent-role --prompt <name>`. If it
-prints `async`, use async. If it does not, use the foreground wait: run
-`herdr agent wait <name> --timeout 300000` now, or give the task again with
-`--wait` for the next one.
+There are two ways. Give the task with `agent-role --prompt <name>`, and look
+at the exit status first, then at stderr.
 
-### Async (a Pi orchestrator started with `hw` or `ht`)
+- **Non-zero exit: the dispatch failed.** Inspect stderr and check the worker
+  state (`herdr agent get <name>`) before you retry. The agent does not exist,
+  the agent has a pending task or an unread reply of another session, a lock is
+  held, or herdr gave an error. Do not assume that the task was sent, and do not
+  blindly wait or send it again. For a pending task: wait for it, or clear it
+  with `agent-role --stop <name>`. A call with `--wait` is refused the same way,
+  and holds the agent while it runs.
+- **Zero exit, and stderr has `async. Do not wait for <name>. End your turn
+  now.`:** end your turn and wait for the wake (see Async).
+- **Zero exit, and no async hint:** the task **was sent**, without a wake. Do
+  not send it again. Wait for that task: run
+  `herdr agent wait <name> --timeout 600000` now (see Foreground wait). This
+  happens in a sync session, across tabs, after a herdr restart before you
+  restarted the workers (`agent-role --restart <name>`), or when the wake
+  extension is not live.
+- Pass `--wait --timeout 300000` up front only when you know that the session
+  has no async wake (Claude Code, or a session that is not async).
 
-A Pi extension wakes you when a role agent ends its task. You do not wait.
+### Async (a Pi orchestrator started with `hw`, `ht` or `agent-role orchestrator`, or a Pi session with `orch-wake.ts` installed)
+
+A Pi extension (`orch-wake.ts`) wakes you when a role agent ends its task. You
+do not wait. It is loaded by `hw`, `ht` and `agent-role orchestrator`, and by
+any Pi session of your own Pi dir when `agents/install.sh` has linked it into
+`~/.pi/agent/extensions`. The session that gave the task gets the wake. The
+extension sets `AGENT_ROLES_ASYNC=1` in that session, and `agent-role` then
+writes a pending marker for the task.
 
 - Give the task with `agent-role --prompt <name>`, with no `--wait`. It prints
   `async. Do not wait for <name>. End your turn now.`
@@ -262,6 +286,13 @@ A Pi extension wakes you when a role agent ends its task. You do not wait.
   pending task is forgotten. Start the agent again and give the task again.
 
 ### Foreground wait (Claude Code, or a Pi that has no wake extension)
+
+Pass `--wait --timeout ...` up front only here, when you know that the session
+has no async wake. In a session that can have one, give the task without
+`--wait` and check the exit status, then the stderr (see Waiting): with exit
+zero and no async hint, wait for the task that was sent with
+`herdr agent wait <name> --timeout 600000`. With `--wait`, the async wake is
+off for that call.
 
 - **Default: wait in the foreground, in steps of 5 minutes or less.** Give the
   task with `agent-role --prompt <name> --wait --timeout 300000`. If it times

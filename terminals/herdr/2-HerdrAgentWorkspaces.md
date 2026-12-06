@@ -150,10 +150,17 @@ Tell the orchestrator what you want and which roles to use. For example:
   the input box.
 - **A Pi orchestrator does not wait.** After it gives a task, it ends its
   turn, so you can talk with it while the agent works. When the agent ends its
-  task, a Pi extension (`agents/pi/extensions/orch-wake.ts`, loaded by `hw` and
-  `ht`) wakes the orchestrator with a message. The orchestrator reads the
-  reply from a file, not from the pane. If an agent has no reply for 15
-  minutes, a watchdog message arrives.
+  task, a Pi extension (`agents/pi/extensions/orch-wake.ts`) wakes the
+  orchestrator with a message. `hw`, `ht` and `agent-role orchestrator` load
+  it, and `agents/install.sh` links it into `~/.pi/agent/extensions`, so a
+  Pi session in your default Pi dir has it too, also after a herdr restart or
+  `pi -r` (it does not bring back the orchestrator prompt: for that, start
+  `agent-role orchestrator --session <id>`). Only the session that gave the
+  task wakes. The orchestrator reads the reply from a file, not from the pane.
+  If an agent has no reply for 15 minutes, a watchdog message arrives. After
+  a herdr restart, a resumed worker has no reply extension until you run
+  `agent-role --restart <name>`: `agent-role --prompt` then prints no `async`
+  hint, and the orchestrator waits in the foreground.
 - A Claude Code orchestrator still waits in the foreground, so it cannot talk
   with you during that time. See the "Waiting" part of the `orchestrate` skill.
 
@@ -161,9 +168,17 @@ Tell the orchestrator what you want and which roles to use. For example:
 
 | Step | Who | What |
 |---|---|---|
-| 1 | `agent-role --prompt NAME` | Writes `pending/<prefix>/NAME.json`, sends the task, tells the orchestrator to end its turn. Only when `AGENT_ROLES_ASYNC=1`, which `orch-wake.ts` sets in the orchestrator. |
-| 2 | `role-reply.ts` in the role agent | When the agent has settled, writes `replies/<prefix>/NAME.md` (the reply) and then `NAME.json` (`status`, `reason`), and removes the pending marker. |
-| 3 | `orch-wake.ts` in the orchestrator | Sees `NAME.json`, moves it to `handled/`, and sends one message that wakes the orchestrator, also when it is busy (it waits for the end of the current turn). |
+| 1 | `agent-role --prompt NAME` | Writes `pending/<prefix>/NAME.<task_id>.json` (one file for each task, with the `task_id` and the `caller_session` of the orchestrator), sends the task, tells the orchestrator to end its turn. Only when a live watcher exists (`orch-wake.ts` sets `AGENT_ROLES_ASYNC*` and writes `watchers/<prefix>/<pid>.json` with its process start time and a token) and the agent is live with `role-reply.ts` (`ready/<prefix>/NAME.json`, with its start time and launch id). It refuses a task, also with `--wait`, for an agent that has a pending task, or an unread reply of another session. `--stop` takes the same per-agent lock, a `flock(2)` lock on `locks/<prefix>/NAME.lock` (needs perl or python3; the kernel frees it when the holder exits or is killed, so there is no stale lock). An async or plain prompt holds it until herdr has taken the task, so a stop (and a new launch of the same name) cannot remove the marker before the task is sent. A `--wait` call blocks for minutes, so it holds the lock only while it writes its `mode: sync` marker, `sync/<prefix>/NAME.<task_id>.json` (not in `pending/`), and then sends the task to the `pane_id` of the worker, not to its name: the pane is gone after a stop, so herdr refuses the prompt and a new worker with the same name never gets it. A state file without a pane id, or one that a stop removed while the call waited for the lock, stops the call: no marker, nothing sent. |
+| 2 | `role-reply.ts` in the role agent | When the run that started with the marker has settled, writes `replies/<prefix>/NAME.<task_id>.md` (the reply) and then `NAME.<task_id>.json` (`status`, `reason`, and the `task_id` and `caller_session` of the marker), and removes the pending marker. |
+| 3 | `orch-wake.ts` in the orchestrator | Sees `NAME.<task_id>.json` of its own session (or one with no `caller_session`), claims it (moves it to `claiming/<prefix>/`, so only one watcher can send its wake), and sends one message that wakes the orchestrator, also when it is busy (it waits for the end of the current turn). When the wake is in the session (the entry, and the line in the session file once there is one), the reply moves to `handled/`. If the wake fails, the turn is cancelled, or Pi stops first, it goes back to `replies/` and the wake is sent again. |
+
+A killed watcher leaves its claim in `claiming/`. If the reply names another
+session as its owner, or has no owner but the claim is tagged for another
+session, the next watcher leaves it for that session to check against its own
+transcript. That session moves it straight to `handled/` if the wake was
+already persisted, or restores it to `replies/` otherwise. The next watcher
+can recover a claim with neither an owner nor a session tag (including tag
+`none`).
 
 The files are in `~/.local/state/agent-roles/` (`AGENT_ROLES_STATE_DIR`). The
 `status` is `done`, `blocked`, `failed` (from the `STATUS:` line of the reply),

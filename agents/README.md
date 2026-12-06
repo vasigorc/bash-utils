@@ -85,10 +85,11 @@ herdr.
 | `roles/{dev,reviewer,qa,pm,mutant}.md` | One role each: frontmatter (`preset`, `tools`, `pane`) and a prompt |
 | `roles/config.example.json` | Example machine config: preset models, extensions, extra tools |
 | `bin/agent-role` | Starts, stops and restarts role agents in herdr panes, changes their models, gives them tasks on stdin, and takes snapshots of the work tree |
-| `pi/extensions/role-reply.ts`, `pi/extensions/orch-wake.ts` | Async replies: the role agent writes a reply file when a task ends, and the Pi orchestrator wakes up (see the herdr guide) |
+| `pi/extensions/role-reply.ts`, `pi/extensions/orch-wake.ts` | Async replies: the role agent writes a reply file when a task ends, and the Pi orchestrator wakes up (see the herdr guide). `install.sh` links `orch-wake.ts` into `~/.pi/agent/extensions` |
 | `install.sh` | Links the tools into your home directory |
 | `test/scratch-repo.sh` | Makes a tiny repo to test the setup |
 | `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi |
+| `test/install-links.sh` | Test of the links that `install.sh` makes, in a temporary home |
 | `pi/settings.json` | Portable Pi settings (see `pi/README.md`) |
 
 The project's `AGENTS.md` names the checks, the VCS and forge tools, and the
@@ -308,8 +309,111 @@ extension and the config extensions. Its session file stays in the role
 agent dir, so it still looks like the same role agent.
 
 So after a herdr restart, restart each role agent with
-`agent-role --restart <name>`. It keeps the session and starts it again with
-the role agent dir, the prompt and the tools.
+`agent-role --restart <name>`. It stops the resumed agent, keeps its session,
+and starts it again with the role agent dir, the prompt and the tools, and
+attaches `role-reply.ts` again. `agent-role <role>` is not the same: it
+starts a new worker with a fresh session (and refuses while an agent of that
+name still exists, so stop the resumed one first with `agent-role --stop`).
+
+A resumed worker pane has no `role-reply.ts`, so it writes no reply files and
+no ready file. Until it is restarted, `agent-role --prompt` gives it no async
+marker and prints no async hint. The orchestrator then waits in the
+foreground (`herdr agent wait`, or `--wait`).
+
+#### Async wake of the orchestrator
+
+`install.sh` links `pi/extensions/orch-wake.ts` into
+`~/.pi/agent/extensions`. A Pi orchestrator in your default Pi profile (the
+same tab and the same state root) then wakes on async replies after a herdr
+restart and after `pi -r`, without `hw`, `ht` or `agent-role orchestrator`:
+the extension starts again with the session and reads the replies that came
+in the meantime. It does not bring back the orchestrator system prompt
+(`ORCHESTRATOR.md` and `STYLE.md`) that `--append-system-prompt` gave at
+start. To get the prompt too, start the orchestrator again with
+`agent-role orchestrator --session <id>`.
+
+Each task records the Pi session that gave it, so only that session wakes (a
+`/new` session does not take the reply of the old one). Every reply has its
+own files, `<name>.<task id>.json` and `.md`. They stay when the next task
+goes out, so a wake that is still queued finds its text; `agent-role --stop`
+removes them. A running watcher writes `watchers/<prefix>/<pid>.json` in the
+state root (its start time, a token that its session gets, and the session
+id), and a worker with `role-reply.ts` writes `ready/<prefix>/<name>.json`
+(its start time and the launch id that `agent-role` gave it). `agent-role
+--prompt` promises a wake only when both match a live process, the token and
+the exact session, so a stale `AGENT_ROLES_ASYNC` in a shell, or a reused
+pid, never makes it write a marker.
+
+Every `--prompt` to an agent takes a lock for that agent (`--stop` takes it
+too). An async task leaves the marker `pending/<prefix>/<name>.<task id>.json`,
+and a call with `--wait` leaves `sync/<prefix>/<name>.<task id>.json`. The
+marker holds the agent while the task runs: another `--prompt` is refused
+until the task ends or `agent-role --stop <name>` clears it, and a tab with
+such a marker does not switch teams. One file for each task id means that a
+task removes only its own marker. The `--wait` marker is in its own dir, so a
+worker of an older version, which reads only `pending/`, never takes a
+`--wait` call for a task. It goes when the call ends, and the watchdog does not
+look at it. An async or plain prompt holds the lock until herdr has taken the
+task (it returns at once), so a `--stop` that starts meanwhile waits and
+cannot remove the marker before the task is sent. A `--wait` prompt holds it
+only until its marker is written (it blocks for minutes), and sends the task to
+the worker's `pane_id`, not to its name: after a stop the pane is gone, so herdr
+refuses the prompt, and a new worker with the same name never gets it. A
+state file without a pane id, or one that a `--stop` removed while the call
+waited for the lock, stops the call before it writes a marker or sends
+anything.
+
+The lock is a kernel lock, `flock(2)`, on the file
+`<state>/locks/<prefix>/<name>.lock`. `agent-role` opens it on fd 9 and asks
+perl (python3 if there is no perl) for `LOCK_EX | LOCK_NB`; the lock belongs to
+the open file description, so it stays while fd 9 is open. Closing the fd
+releases it, and so does the kernel when the process exits or is killed
+(`SIGKILL` too): there is no stale lock, no reaper and no timeout to tune. The
+file is never removed, so every contender locks the same inode. `herdr`, which
+runs under the lock, gets `9>&-`, so it cannot keep the lock after the command
+is done. `pending/` has only the markers. A lock that stays busy for
+`AGENT_ROLES_LOCK_TRIES` tries (0.05 s each, default 100) stops a command with
+a message that names the lock file. `agent-role` needs perl or python3 for
+this.
+
+The watcher moves a reply only under the lock of its worker, the same
+`locks/<prefix>/<name>.lock` that `--prompt` and `--stop` hold (Node takes it
+through perl or python3, on its own fd). It never waits
+for it: a locked worker is skipped, and the move is tried at the next poll. So
+the check that `--prompt` makes for unread replies sees a state that does not
+change. And `--prompt` stops if the state file of the worker is not the one it
+looked at before it got the lock (another tab prefix, launch or pane): the
+worker was replaced.
+
+A reply moves `replies/` to `claiming/` (the watcher claims it by rename before
+its wake, so two watchers never send one wake) to `handled/` (when the session
+has the wake as an entry and, when the session has a file, the file has its
+line: Pi runs the extensions at `message_end` before it appends the entry, and
+keeps a fresh session in memory until the first message writes the file, so
+the watcher looks at both, and a shutdown before that gives the reply back).
+A move that fails (a transient error) is tried again, and the wake is not sent
+again. The claim
+file name has the pid and a token of the watcher, so the claim of a watcher
+that died is given back also when a new watcher got its pid, or moved to
+`handled/` when the resumed session already has that wake. After the rename,
+the watcher reads the claimed file again, where no publisher can touch it: if
+it is not a reply of this session (an older `agent-role`, without the lock, put
+another one there), it goes back and no wake is sent. A claim carries a hash
+tag of the session that delivered it, and the reply may name its owner:
+another session leaves it in `claiming/` for the session that can compare it
+with its own transcript. A session without a transcript file (`pi
+--no-session`) has tag `none`: any session can recover its claims. A wake that
+fails, a turn that is cancelled, or a shutdown gives it back to `replies/`; the
+claim of a watcher that was killed is given back by the next one. A claimed
+reply is still unread: it blocks a team switch.
+
+The extension stays off in role agents, also in a resumed worker pane that
+loads `~/.pi/agent`: it checks the session file (a role agent dir, or a dir
+with the `.agent-roles-worker-dir` file that `agent-role` writes), the role
+mode, and whether Pi runs in a terminal (not rpc, json or print). When `-e`
+and the global link load the same file, one watcher runs for each session. A
+custom `PI_CODING_AGENT_DIR` does not load the global link: start that
+orchestrator with `agent-role orchestrator`, or link the file there.
 
 To see if a role session ran with your agent dir, count its custom entries.
 Entries that only your packages write show that it did:
