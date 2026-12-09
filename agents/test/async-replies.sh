@@ -124,6 +124,12 @@ task() { "$ar" --prompt wt-t2-dev "$@" <<<'do the thing'; }
 watcher_pid=$$
 watcher_token=tok-live
 proc_start() { ps -o lstart= -p "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
+# The other locale's shape of ps lstart: the month and the day swap places. An
+# older process under another locale recorded this form for the same instant.
+proc_start_other() { # pid
+  LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' |
+    awk '{ print $1, $3, $2, $4, $5 }'
+}
 mk_watcher() { # [session_id] [token] [proc_start]
   mkdir -p "$st/watchers/wt-t2"
   jq -nc --argjson pid "$watcher_pid" --arg s "${1:-}" --arg tok "${2-$watcher_token}" \
@@ -662,6 +668,31 @@ good=(AGENT_ROLES_ASYNC_SESSION=sess-1)
 clear_markers
 err=$(as_orch env "${good[@]}" "$ar" --prompt wt-t2-dev <<<x 2>&1 >/dev/null) || true
 [[ -n $(markers) && $err == *'async. Do not wait'* ]] && pass 'the good setup gives marker and hint' || fail "good setup: $err"
+clear_markers
+# ps lstart is locale-dependent: a watcher and a worker that recorded their
+# start under another locale must still be ready. A live watcher is never
+# called dead, so the task is sent as a normal async dispatch.
+mk_watcher sess-1
+jq --arg s "$(proc_start_other "$watcher_pid")" '.proc_start = $s' \
+  "$st/watchers/wt-t2/$watcher_pid.json" >"$tmp/w.json" && mv "$tmp/w.json" "$st/watchers/wt-t2/$watcher_pid.json"
+mk_ready
+jq --arg s "$(proc_start_other "$$")" '.proc_start = $s' \
+  "$st/ready/wt-t2/wt-t2-dev.json" >"$tmp/r.json" && mv "$tmp/r.json" "$st/ready/wt-t2/wt-t2-dev.json"
+clear_markers
+err=$(as_orch env LC_ALL=C "${good[@]}" "$ar" --prompt wt-t2-dev <<<x 2>&1 >/dev/null) || true
+[[ -n $(markers) && $err == *'async. Do not wait'* ]] &&
+  pass 'a record in another locale form still names a live watcher and worker' ||
+  fail "mixed locale: $err"
+clear_markers
+# The tolerant match must not merge a different instant of the same pid.
+mk_watcher sess-1
+jq '.proc_start = "Thu Jan  1 00:00:00 1970"' \
+  "$st/watchers/wt-t2/$watcher_pid.json" >"$tmp/w.json" && mv "$tmp/w.json" "$st/watchers/wt-t2/$watcher_pid.json"
+mk_ready
+err=$(as_orch env LC_ALL=C "${good[@]}" "$ar" --prompt wt-t2-dev <<<x 2>&1 >/dev/null) || true
+[[ -z $(markers) && $err != *async* ]] &&
+  pass 'a different start time of the same pid is still not ready' ||
+  fail "reused pid in another locale: $err"
 clear_markers
 sent_sync 'no watcher pid: no marker and no hint' as_orch env -u AGENT_ROLES_ASYNC_PID "${good[@]}" "$ar" --prompt wt-t2-dev <<<x
 sent_sync 'an empty prefix: no marker and no hint' as_orch env AGENT_ROLES_ASYNC_PREFIX= "${good[@]}" "$ar" --prompt wt-t2-dev <<<x

@@ -83,6 +83,48 @@ read_tab_agent_list() {
   return 0
 }
 
+# The start time of a process, as a locale-independent identity. ps lstart is
+# locale-dependent: "Wed Dec  9 10:20:17 2026" under C, but "Wed  9 Dec
+# 10:20:17 2026" under an en_US-style locale. A record written in one locale
+# and read in another would look like a different process. Pin the C locale for
+# the value that is written, and compare records tolerantly (proc_start_matches)
+# so a live legacy process is never declared dead.
+proc_started() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//' || true; }
+
+# The ambient-locale form, for a record written by an already-running older
+# process that did not pin the locale.
+proc_started_ambient() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//' || true; }
+
+# Weekday, month, day, time, year, in a fixed order. The C form and a day-first
+# form of the same instant map to the same string. An unexpected shape is
+# returned unchanged.
+proc_start_canon() {
+  local -a t=()
+  read -ra t <<<"$1" || true
+  if (( ${#t[@]} == 5 )) && [[ ${t[1]} =~ ^[A-Za-z] ]]; then
+    printf '%s %s %s %s %s' "${t[0]}" "${t[1]}" "${t[2]}" "${t[3]}" "${t[4]}"
+  elif (( ${#t[@]} == 5 )); then
+    printf '%s %s %s %s %s' "${t[0]}" "${t[2]}" "${t[1]}" "${t[3]}" "${t[4]}"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# 0 when the recorded start time is that of pid: the C form, the ambient locale
+# form, or any shape that canonicalizes to the same instant. 1 otherwise,
+# including when the process start cannot be read (the caller decides how to
+# fail: a guard stays, a readiness check refuses).
+proc_start_matches() { # pid recorded
+  local now ambient
+  [[ -n ${2:-} ]] || return 1
+  now=$(proc_started "$1")
+  [[ -n $now && $now == "$2" ]] && return 0
+  ambient=$(proc_started_ambient "$1")
+  [[ -n $ambient && $ambient == "$2" ]] && return 0
+  [[ -n $now && $(proc_start_canon "$now") == "$(proc_start_canon "$2")" ]] && return 0
+  return 1
+}
+
 # 0: process recorded in guard file may still run, or file is unreadable
 # (fail closed). 1: process exited or pid was reused; stale file is removed.
 guard_pid_live() { # file
@@ -91,12 +133,8 @@ guard_pid_live() { # file
   kill -0 "$pid" 2>/dev/null || { rm -f "$f" 2>/dev/null || true; return 1; }
   started=$(jq -r '.started // empty' "$f" 2>/dev/null) || return 0
   [[ -n $started ]] || return 0
-  if declare -F proc_started >/dev/null 2>&1; then
-    now=$(proc_started "$pid")
-  else
-    now=$(ps -o lstart= -p "$pid" 2>/dev/null | sed 's/^ *//;s/ *$//' || true)
-  fi
-  if [[ -n $now && $now != "$started" ]]; then
+  now=$(proc_started "$pid")
+  if [[ -n $now ]] && ! proc_start_matches "$pid" "$started"; then
     rm -f "$f" 2>/dev/null || true
     return 1
   fi
@@ -349,7 +387,7 @@ bind_team() (
     fi
     guard_dst=$here_guard_file
     mkdir -p "${guard_dst%/*}" || exit 1
-    started=$(if declare -F proc_started >/dev/null 2>&1; then proc_started "$$"; else ps -o lstart= -p "$$" 2>/dev/null | sed 's/^ *//;s/ *$//' || true; fi)
+    started=$(proc_started "$$")
     guard_tmp=$(mktemp "$guard_dst.XXXXXX") || exit 1
     jq -n --arg name "$name" --arg pane "$self" --argjson pid "$$" \
       --arg started "$started" --arg tab "$tab" \
@@ -357,7 +395,7 @@ bind_team() (
   elif [[ -n ${launch_guard_file:-} ]]; then
     guard_dst=$launch_guard_file
     mkdir -p "${guard_dst%/*}" || exit 1
-    started=$(if declare -F proc_started >/dev/null 2>&1; then proc_started "$$"; else ps -o lstart= -p "$$" 2>/dev/null | sed 's/^ *//;s/ *$//' || true; fi)
+    started=$(proc_started "$$")
     guard_tmp=$(mktemp "$guard_dst.XXXXXX") || exit 1
     jq -n --arg name "$name" --arg role "$role" --arg team "$team" \
       --arg tab "$tab" --argjson pid "$$" --arg started "$started" \

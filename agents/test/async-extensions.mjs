@@ -71,6 +71,21 @@ async function withEnv(vars, fn) {
   }
 }
 const assistant = (text) => ({ role: "assistant", content: [{ type: "text", text }] });
+// The C-locale form of ps lstart: the process identity the extensions write.
+const lstartC = (pid) =>
+  spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C", LANG: "C", LC_TIME: "C" },
+  }).stdout.trim();
+// The other locale's shape of ps lstart: the month and the day swap places.
+// The same instant as the C form, a different string, as an older process under
+// another locale would have recorded it.
+const swapDayMonth = (s) => {
+  const t = s.split(/\s+/).filter(Boolean);
+  if (t.length !== 5) return s;
+  const [w, a, b, time, year] = t;
+  return [w, b, a, time, year].join(" ");
+};
 // The marker of a task, as agent-role writes it: one file for each task id
 // (<name>.<task_id>.json). Without a safe task id: the older <name>.json.
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -1137,7 +1152,7 @@ await test("the ready file binds the worker to its start time and launch id", as
   const { mod, handlers, state } = await load("role-reply.ts", { ...taskEnv, AGENT_ROLE_LAUNCH_ID: "launch-7" });
   await handlers.session_start({}, {});
   const rec = JSON.parse(fs.readFileSync(path.join(state, "ready/w4-t1/w4-t1-dev.json"), "utf8"));
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).stdout.trim();
+  const ps = lstartC(process.pid);
   assert.ok(ps.length > 10);
   assert.equal(rec.proc_start, ps);
   assert.equal(mod.getProcStart(process.pid), ps);
@@ -1160,7 +1175,7 @@ await test("the watcher file binds the process start time and a token that the s
   const { handlers, state } = await load("orch-wake.ts", { AGENT_ROLE_PREFIX: "w4-t1" });
   await handlers.session_start({}, ctx("s1"));
   const rec = JSON.parse(fs.readFileSync(path.join(state, "watchers/w4-t1", `${process.pid}.json`), "utf8"));
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8" }).stdout.trim();
+  const ps = lstartC(process.pid);
   assert.equal(rec.proc_start, ps);
   assert.match(rec.token, /^[0-9a-f-]{36}$/);
   assert.equal(process.env.AGENT_ROLES_ASYNC_TOKEN, rec.token);
@@ -1172,6 +1187,59 @@ await test("the watcher file binds the process start time and a token that the s
   assert.equal(process.env.AGENT_ROLES_ASYNC_TOKEN, undefined);
   assert.deepEqual(asyncEnv(), [undefined, undefined, undefined]);
   assert.equal(asyncPid(), undefined);
+});
+
+// Regression: ps lstart is locale-dependent. A record written by a live watcher
+// in the C form and read by a process under another locale (or the other way
+// round) must not look like a different process. A live watcher is never
+// declared dead, so its in-flight claim is never stolen.
+await test("a live watcher recorded in another locale form is not treated as dead", async () => {
+  await withEnv({ LC_ALL: "C", LANG: "C", LC_TIME: "C" }, async () => {
+    const { handlers, sent, state } = await load("orch-wake.ts", { AGENT_ROLE_PREFIX: "w4-t1" });
+    const dir = path.join(state, "claiming/w4-t1");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(state, "watchers/w4-t1"), { recursive: true });
+    const live = process.ppid;
+    const cForm = lstartC(live);
+    const other = swapDayMonth(cForm);
+    assert.ok(cForm.length > 10 && other !== cForm, `the two locale forms differ: '${cForm}' vs '${other}'`);
+    const token = crypto.randomUUID();
+    fs.writeFileSync(
+      path.join(state, "watchers/w4-t1", `${live}.json`),
+      JSON.stringify({ pid: live, proc_start: other, token }),
+    );
+    const claim = path.join(dir, `w4-t1-dev.t-1.json.${live}.${token}.${crypto.randomUUID()}`);
+    fs.writeFileSync(claim, JSON.stringify({ name: "w4-t1-dev", status: "done", task_id: "t-1" }));
+    await handlers.session_start({}, ctx("s1"));
+    assert.equal(sent.length, 0, "the claim of the live watcher is not taken");
+    assert.ok(fs.existsSync(claim), "the in-flight claim stays");
+    await handlers.session_shutdown();
+  });
+});
+
+// The tolerant match must not merge two different instants of one pid: a reused
+// pid still loses its stale claim.
+await test("a watcher record with the same pid but another start is still reused", async () => {
+  await withEnv({ LC_ALL: "C", LANG: "C", LC_TIME: "C" }, async () => {
+    const { handlers, sent, state } = await load("orch-wake.ts", { AGENT_ROLE_PREFIX: "w4-t1" });
+    const dir = path.join(state, "claiming/w4-t1");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(state, "watchers/w4-t1"), { recursive: true });
+    fs.mkdirSync(path.join(state, "replies/w4-t1"), { recursive: true });
+    const live = process.ppid;
+    const token = crypto.randomUUID();
+    fs.writeFileSync(
+      path.join(state, "watchers/w4-t1", `${live}.json`),
+      JSON.stringify({ pid: live, proc_start: "Thu Jan  1 00:00:00 1970", token }),
+    );
+    fs.writeFileSync(path.join(state, "replies/w4-t1/w4-t1-dev.t-1.md"), "the text\n");
+    const claim = path.join(dir, `w4-t1-dev.t-1.json.${live}.${token}.${crypto.randomUUID()}`);
+    fs.writeFileSync(claim, JSON.stringify({ name: "w4-t1-dev", status: "done", task_id: "t-1" }));
+    await handlers.session_start({}, ctx("s1"));
+    assert.equal(sent.length, 1, "the claim of the reused pid is taken");
+    assert.ok(!fs.existsSync(claim), "the stale claim is gone");
+    await handlers.session_shutdown();
+  });
 });
 
 await test("a failed watcher file leaves the unread replies where they are", async () => {

@@ -75,15 +75,56 @@ const strField = (obj: Record<string, unknown>, key: string): string =>
 
 // The start time of a process (ps lstart), to tell it from a later process
 // that has the same pid. "" when ps cannot say.
-export function getProcStart(pid: number): string {
+//
+// ps lstart is locale-dependent: it is "Wed Dec  9 10:20:17 2026" under C but
+// "Wed  9 Dec 10:20:17 2026" under an en_US-style locale. A record written in
+// one locale and read in another would look like a different process, which
+// must never declare a live watcher dead. So the value written is pinned to
+// the C locale, and a record is compared tolerantly (procStartMatches).
+function psLstart(pid: number, env: NodeJS.ProcessEnv): string {
   try {
     return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      env,
     }).trim();
   } catch {
     return "";
   }
+}
+
+// The locale-independent identity written to the watcher file.
+export function getProcStart(pid: number): string {
+  return psLstart(pid, { ...process.env, LC_ALL: "C", LANG: "C", LC_TIME: "C" });
+}
+
+// The ambient-locale form, for a record written by an already-running older
+// process that did not pin the locale.
+function getProcStartAmbient(pid: number): string {
+  return psLstart(pid, process.env);
+}
+
+// Weekday, month, day, time, year, in a fixed order. The C form and a
+// day-first form of the same instant map to the same string. An unexpected
+// shape is returned unchanged.
+export function canonProcStart(s: string): string {
+  const t = s.split(/\s+/).filter(Boolean);
+  if (t.length !== 5) return s;
+  const [w, a, b, time, year] = t;
+  const [month, day] = /^[A-Za-z]/.test(a) ? [a, b] : [b, a];
+  return [w, month, day, time, year].join(" ");
+}
+
+// True when the recorded start time is that of pid: the C form, the ambient
+// locale form, or any shape that canonicalizes to the same instant. False when
+// it differs or cannot be read.
+export function procStartMatches(pid: number, recorded: string): boolean {
+  if (!recorded) return false;
+  const now = getProcStart(pid);
+  if (now && now === recorded) return true;
+  const ambient = getProcStartAmbient(pid);
+  if (ambient && ambient === recorded) return true;
+  return now !== "" && canonProcStart(now) === canonProcStart(recorded);
 }
 
 // --- The lock of a worker: <state>/locks/<prefix>/<name>.lock --------------------
@@ -519,7 +560,7 @@ export default function (pi: ExtensionAPI) {
     }
     const rec = readRecord(path.join(stateRoot, "watchers", prefix, `${pid}.json`));
     const start = rec ? strField(rec, "proc_start") : "";
-    if (start === "" || start !== getProcStart(pid)) return false;
+    if (start === "" || !procStartMatches(pid, start)) return false;
     return token === undefined || (rec !== undefined && strField(rec, "token") === token);
   }
 

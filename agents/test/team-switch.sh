@@ -221,6 +221,11 @@ tab_hex() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
 tab_file() { printf '%s/tabs/%s.json\n' "$AGENT_ROLES_STATE_DIR" "$(tab_hex "$1")"; }
 bound_team() { jq -r '.team // empty' "$(tab_file "$1")" 2>/dev/null || true; }
 proc_started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//' || true; }
+# The other locale's shape of ps lstart: the month and the day swap places.
+proc_started_other() { # pid
+  LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//' |
+    awk '{ print $1, $3, $2, $4, $5 }'
+}
 set_binding() {
   mkdir -p "$AGENT_ROLES_STATE_DIR/tabs"
   jq -n --arg team "$2" --arg tab "$1" '{$team, $tab}' >"$(tab_file "$1")"
@@ -455,6 +460,27 @@ fi
 kill -0 "$p_reused" 2>/dev/null && pass 'sleeper still live after split-pane launch' || fail 'sleeper died during split-pane launch'
 [[ ! -e $AGENT_ROLES_STATE_DIR/launching/$(tab_hex w11:t1)/$p_reused.json ]] &&
   pass 'recycled-PID launch marker removed' || fail 'recycled-PID launch marker still present'
+
+# 4c. A live --here guard whose start time was recorded in another locale form
+# is still live: the switch must refuse and keep the binding. A record in one
+# locale must never discard a live guard written in another.
+reset_t1_idle
+start_sleeper; p_locale=$last_sleeper
+here_guard=$here_dir/$(tab_hex w11:p1).json
+jq -n --argjson pid "$p_locale" --arg started "$(proc_started_other "$p_locale")" \
+  '{name:"w11-t1-orch", pane:"w11:p1", pid:$pid, started:$started, tab:"w11:t1"}' \
+  >"$here_guard"
+: >"$HERDR_LOG"
+if LIST_BODY='{"result":{"agents":[]}}' "$ar" orchestrator --team core >"$tmp/out" 2>"$tmp/err"; then
+  fail 'a live --here guard in another locale form did not block the switch'
+else
+  grep -q 'running --here agent: w11-t1-orch' "$tmp/err" && [[ $(bound_team w11:t1) == primavera ]] &&
+    pass 'a live --here guard in another locale form blocks the switch' ||
+    fail "mixed-locale guard: $(cat "$tmp/err")"
+fi
+[[ -s $HERDR_LOG ]] && fail "mixed-locale guard created herdr calls: $(cat "$HERDR_LOG")" || true
+[[ -f $here_guard ]] && pass 'mixed-locale live guard stays on disk' || fail 'mixed-locale live guard was discarded'
+rm -f "$here_guard"
 
 # 5. Fail-closed checks: errors and corrupt/unreadable state refuse and preserve binding.
 # Each subtest starts from a fresh idle primavera tab, so a fail-open bug in one

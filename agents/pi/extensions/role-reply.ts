@@ -62,11 +62,15 @@ const stateRoot = path.resolve(
 
 // The start time of a process (ps lstart), to tell it from a later process
 // that has the same pid. "" when ps cannot say.
+//
+// ps lstart is locale-dependent (see orch-wake.ts): pin the C locale so the
+// ready file that agent-role compares against is the same shape everywhere.
 export function getProcStart(pid: number): string {
   try {
     return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, LC_ALL: "C", LANG: "C", LC_TIME: "C" },
     }).trim();
   } catch {
     return "";

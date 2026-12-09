@@ -230,9 +230,9 @@ remove_task_files() { # name prefix
 
 here_key() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
 
-# The start time of a process, to tell a reused pid from the client. Empty when
-# ps cannot say.
-proc_started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//;s/ *$//' || true; }
+# The start time helpers (proc_started, proc_start_matches, ...) live in
+# team-context.sh, sourced below, so every reader and writer agrees on a
+# locale-independent process identity. See that file.
 
 # 0: the client of this guard file may still run, or the file cannot be read
 # (fail closed). 1: the client has exited; the stale file is removed.
@@ -243,7 +243,7 @@ here_guard_live() { # file
   started=$(jq -r '.started // empty' "$f" 2>/dev/null) || return 0
   [[ -n $started ]] || return 0
   now=$(proc_started "$pid")
-  if [[ -n $now && $now != "$started" ]]; then rm -f "$f"; return 1; fi
+  if [[ -n $now ]] && ! proc_start_matches "$pid" "$started"; then rm -f "$f"; return 1; fi
   return 0
 }
 
@@ -407,18 +407,18 @@ safe_component() { # value
 # of the worker (state file launch_id), so a file of an older launch of the same
 # name is not ready.
 async_ready() { # name prefix
-  local n=$1 p=$2 wpid=${AGENT_ROLES_ASYNC_PID:-} wf rf rpid wstart rstart mlaunch
+  local n=$1 p=$2 wpid=${AGENT_ROLES_ASYNC_PID:-} wf rf rpid wrec rrec mlaunch
   [[ ${AGENT_ROLES_ASYNC:-} == 1 ]] || return 1
   [[ -n ${AGENT_ROLES_ASYNC_PREFIX:-} && $AGENT_ROLES_ASYNC_PREFIX == "$p" ]] || return 1
   [[ $wpid =~ ^[1-9][0-9]*$ ]] && kill -0 "$wpid" 2>/dev/null || return 1
   [[ -n ${AGENT_ROLES_ASYNC_TOKEN:-} ]] || return 1
   wf=$state_root/watchers/$p/$wpid.json
   [[ -f $wf ]] || return 1
-  wstart=$(proc_started "$wpid")
-  [[ -n $wstart ]] || return 1
-  jq -e --argjson pid "$wpid" --arg start "$wstart" --arg tok "$AGENT_ROLES_ASYNC_TOKEN" \
+  wrec=$(jq -r '.proc_start // empty' "$wf" 2>/dev/null) || return 1
+  proc_start_matches "$wpid" "$wrec" || return 1
+  jq -e --argjson pid "$wpid" --arg tok "$AGENT_ROLES_ASYNC_TOKEN" \
     --arg s "${AGENT_ROLES_ASYNC_SESSION:-}" \
-    '.pid == $pid and .proc_start == $start and .token == $tok and (.session_id // "") == $s' \
+    '.pid == $pid and .token == $tok and (.session_id // "") == $s' \
     "$wf" >/dev/null 2>&1 || return 1
   [[ $(jq -r '.chat // false' "$meta/$n.json" 2>/dev/null) == false ]] || return 1
   [[ $(jq -r 'if .reply_ext == false then "false" else "true" end' "$meta/$n.json" 2>/dev/null) == true ]] || return 1
@@ -426,9 +426,8 @@ async_ready() { # name prefix
   [[ -f $rf ]] || return 1
   rpid=$(jq -er --arg n "$n" 'select(.name == $n) | .pid | select(type == "number" and . > 0 and . == floor)' "$rf" 2>/dev/null) || return 1
   kill -0 "$rpid" 2>/dev/null || return 1
-  rstart=$(proc_started "$rpid")
-  [[ -n $rstart ]] || return 1
-  jq -e --arg start "$rstart" '.proc_start == $start' "$rf" >/dev/null 2>&1 || return 1
+  rrec=$(jq -r '.proc_start // empty' "$rf" 2>/dev/null) || return 1
+  proc_start_matches "$rpid" "$rrec" || return 1
   mlaunch=$(jq -r '.launch_id // empty' "$meta/$n.json" 2>/dev/null || true)
   [[ -z $mlaunch ]] || jq -e --arg l "$mlaunch" '.launch_id == $l' "$rf" >/dev/null 2>&1
 }
