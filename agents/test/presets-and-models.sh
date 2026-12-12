@@ -26,13 +26,17 @@ cat >"$AGENT_ROLES_CONFIG" <<'JSON'
 JSON
 printf -- '---\npreset: coder\npane: right\n---\nDev.\n' >"$tmp/roles/dev.md"
 printf -- '---\npreset: critic\npane: right\n---\nReviewer.\n' >"$tmp/roles/reviewer.md"
+printf -- '---\npreset: strong\npane: side\n---\nPM.\n' >"$tmp/roles/pm.md"
 
 # Pi can use every model of the config but nokey/model.
 cat >"$tmp/bin/pi" <<'STUB'
 #!/usr/bin/env bash
 [[ $1 == --list-models ]] || { echo "unexpected pi call: $*" >&2; exit 1; }
 printf '%s\n' 'provider   model' 'anthropic  claude-sonnet-5-5' \
-  'anthropic  claude-opus-5-5' 'openai     gpt-6.1-sol' 'router     auto'
+  'anthropic  claude-opus-5-5' 'openai     gpt-6.1-sol' 'router     auto' \
+  'fireworks  fireworks:accounts/fireworks/models/qwen4-max' \
+  'fireworks  fireworks:accounts/fireworks/models/kimi-k3p1-pro' \
+  'meta       muse-wonder-1.0' 'minimax    minimax-m-3'
 STUB
 # An agent is a file in $AGENTS that holds its pane. A pane shows $PANE_TEXT.
 cat >"$tmp/bin/herdr" <<'STUB'
@@ -183,6 +187,31 @@ orch '--models reads a Claude Code session' \
   '"model":"claude-opus-5-5","reply":"claude-opus-5-5","family":"anthropic"' <<'JSONL'
 {"type":"assistant","timestamp":"2026-01-01T10:00:00.000Z","message":{"model":"claude-opus-5-5"}}
 JSONL
+# pm family warnings: warn against orchestrator and reviewer, allow dev.
+run 'start pm on anthropic (matches dev, distinct from openai rev)' 0 '"role": "pm"' -- pm --name pm1 --preset strong
+grep -q 'warning: pm1 and orchestrator both use anthropic models. pm should use another family from the orchestrator.' "$tmp/err" &&
+  pass 'warning when pm shares family with orchestrator' || { fail 'warning when pm shares family with orchestrator'; cat "$tmp/err"; }
+orch '--models: pm sharing family with dev only does not warn' \
+  '"name":"pm1","role":"pm","preset":"strong","model":"anthropic/claude-opus-5-5:high","reply":null,"family":"anthropic"' <<'JSONL'
+{"type":"message","message":{"role":"assistant","provider":"google","model":"gemini-4-neon","timestamp":1767261660000}}
+JSONL
+[[ $(cat "$tmp/err") != *warning* ]] && pass 'no warning when pm shares family with dev only' ||
+  { fail 'unexpected warning when pm shares family with dev only'; cat "$tmp/err"; }
+run 'pm sharing family with reviewer warns once' 0 '"role": "pm"' -- pm --name pm2 --preset critic
+pm_rev_count=$(grep -c 'warning: pm2 and rev both use openai models. pm should use another family from the reviewer.' "$tmp/err" || true)
+[[ $pm_rev_count == 1 && $(grep -c 'warning:' "$tmp/err" || true) == 1 ]] &&
+  pass 'warning once when pm shares family with reviewer' || { fail 'pm/reviewer warning count'; cat "$tmp/err"; }
+run 'family() classifies qwen, moonshot, meta muse, minimax' 0 '"role": "pm"' -- pm --name pm-qwen --preset fireworks/fireworks:accounts/fireworks/models/qwen4-max
+run 'pm moonshot' 0 '"role": "pm"' -- pm --name pm-kimi --preset fireworks/fireworks:accounts/fireworks/models/kimi-k3p1-pro
+run 'pm meta muse' 0 '"role": "pm"' -- pm --name pm-muse --preset meta/muse-wonder-1.0
+run 'pm minimax' 0 '"role": "pm"' -- pm --name pm-mini --preset minimax/minimax-m-3
+run '--models classifies new families' 0 \
+  '"name":"pm-qwen","role":"pm","preset":"fireworks/fireworks:accounts/fireworks/models/qwen4-max","model":"fireworks/fireworks:accounts/fireworks/models/qwen4-max","reply":null,"family":"qwen"' \
+  '"name":"pm-kimi","role":"pm","preset":"fireworks/fireworks:accounts/fireworks/models/kimi-k3p1-pro","model":"fireworks/fireworks:accounts/fireworks/models/kimi-k3p1-pro","reply":null,"family":"moonshot"' \
+  '"name":"pm-muse","role":"pm","preset":"meta/muse-wonder-1.0","model":"meta/muse-wonder-1.0","reply":null,"family":"meta"' \
+  '"name":"pm-mini","role":"pm","preset":"minimax/minimax-m-3","model":"minimax/minimax-m-3","reply":null,"family":"minimax"' \
+  -- --models
+run 'stop test pm agents' 0 '"stopped":"pm1"' -- --stop pm1 pm2 pm-qwen pm-kimi pm-muse pm-mini
 unset ORCH_SESSION
 
 # Switch the reviewer. Pinned: it needs --force, but not for its own preset.

@@ -245,11 +245,12 @@ no `auto` preset, `--preset auto` stops with an error.
 A router picks the model for each request. `--models` shows the model of
 the last reply in `reply`, so you can see which model the router used.
 
-The reviewer must not check work with the model family that made it.
-`--models`, `--set-model` and each start print a warning when the reviewer
-has the family of dev or of the orchestrator of the tab. Put
-`reviewer` in `pinned`, so that `AGENT_ROLES_PRESET` and a `--preset` by
-mistake do not change it.
+The reviewer must not check work with the model family that made it, and pm
+should stay independent of both the orchestrator and the reviewer. `--models`,
+`--set-model` and each start print a warning when the reviewer has the family
+of dev or of the orchestrator, or when pm shares a family with the orchestrator
+or the reviewer (pm and dev may share a family). Put `reviewer` in `pinned`, so
+that `AGENT_ROLES_PRESET` and a `--preset` by mistake do not change it.
 
 agent-role keeps one state file for each role agent in
 `~/.local/state/agent-roles/pi-agent/role-agents/`. `--stop` removes it.

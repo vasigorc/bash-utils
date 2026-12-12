@@ -816,7 +816,8 @@ family() {
     *glm*) echo zhipu ;;
     *kimi*) echo moonshot ;;
     *qwen*) echo qwen ;;
-    *llama*) echo meta ;;
+    *llama* | *muse*) echo meta ;;
+    *minimax*) echo minimax ;;
     *mistral* | *devstral* | *codestral*) echo mistral ;;
     *grok*) echo xai ;;
   esac
@@ -905,13 +906,22 @@ orchestrator_model() {
       family: (if $f == "" then null else $f end)}' <<<"$m"
 }
 
-# Warn when the reviewer has the model family of the agents that make the
-# work: dev and the orchestrator. qa and pm can share its family.
+# Warn when the reviewer has the model family of dev or the orchestrator, or
+# when pm shares a model family with the orchestrator or the reviewer.
+# pm and dev may share a family; qa and mutant are unchecked.
 warn_families() {
   jq -rs '(map(select(.role == "reviewer" and .family != null))) as $rev
-    | $rev[] as $r | .[]
-    | select((.role == "dev" or .role == "orchestrator") and .family == $r.family)
-    | "agent-role: warning: \($r.name) and \(.name) both use \(.family) models. The reviewer should use another family."' >&2
+    | (map(select(.role == "pm" and .family != null))) as $pm
+    | (
+        $rev[] as $r | .[]
+        | select((.role == "dev" or .role == "orchestrator") and .family == $r.family)
+        | "agent-role: warning: \($r.name) and \(.name) both use \(.family) models. The reviewer should use another family."
+      ),
+      (
+        $pm[] as $p | .[]
+        | select((.role == "orchestrator" or .role == "reviewer") and .family == $p.family)
+        | "agent-role: warning: \($p.name) and \(.name) both use \(.family) models. pm should use another family from the \(.role)."
+      )' >&2
 }
 
 # Switch a running agent to another model with the Pi command /model.

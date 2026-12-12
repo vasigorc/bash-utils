@@ -165,11 +165,12 @@ of its role file. The user can always tell you which model to use.
   `agent-role --set-model <name> strong`. The agent keeps its context. If
   the agent is stuck, or `--set-model` fails, use
   `agent-role --restart <name> --preset strong`.
-- **The reviewer uses another model family.** It must not check work with
-  the family that made it: not the family of dev, and not your family. Do
-  not use `--force` to change a pinned reviewer, unless the user tells you
-  to. After each model change, run `agent-role --models`. If it prints a
-  warning, tell the user.
+- **Keep judgment roles in separate model families.** The reviewer must not
+  check work with the family of dev or of the orchestrator. pm should not share
+  a family with the orchestrator or the reviewer (pm and dev may share a
+  family). Do not use `--force` to change a pinned reviewer, unless the user
+  tells you to. After each model change, run `agent-role --models`. If it
+  prints a warning, tell the user.
 - Tell the user in your report which model each agent used. For a router,
   give the `reply` model of `--models`.
 
