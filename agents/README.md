@@ -7,6 +7,11 @@ agents are always Pi.
 
 The machine-local config has one `teams` map. Each team maps role names to
 preset aliases from `presets`, or to full `provider/model` identifiers.
+Run `agent-role --list-teams` to print the configured teams and resolved
+models. The current tab's team is marked `(active)`, preset aliases print as
+`preset -> model`, and omitted roles show their role file preset with
+`(default)`. Broken entries print inline markers with warnings on stderr and
+still exit 0; an invalid config or `teams` block exits non-zero.
 `config.example.json` includes these illustrative lineups:
 
 | Team | orchestrator | dev | reviewer | qa | pm | mutant |
@@ -230,6 +235,7 @@ To use another model, give a preset name or a `provider/id`:
 |---|---|
 | `agent-role dev --preset strong` | Starts dev on the `strong` model |
 | `agent-role --list` | Lists the available worker roles |
+| `agent-role --list-teams` | Lists the configured named teams and their model lineups |
 | `agent-role mutant` | Starts the test measurer on `budget` in the side column |
 | `agent-role mutant --team primavera --dry-run` | Shows the team model and launch without starting an agent |
 | `AGENT_ROLES_PRESET=auto agent-role dev` | Starts each role that is not pinned on `auto` |

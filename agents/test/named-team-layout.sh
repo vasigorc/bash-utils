@@ -41,7 +41,7 @@ for h in hw ht; do
   else echo "FAIL: $h team help"; failures=$((failures+1)); fi
 done
 agent-role --help >"$tmp/help"
-for option in --team --client --validate; do
+for option in --team --client --validate --list-teams; do
   if grep -q -- "$option" "$tmp/help"; then echo "PASS: help $option";
   else echo "FAIL: help $option"; failures=$((failures+1)); fi
 done

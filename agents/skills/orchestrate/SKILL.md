@@ -27,6 +27,11 @@ to return to the shell, then resume with `--here --session ID`. `--stop` and
 `--restart` refuse `--here` agents. The orchestrator keeps normal user
 context; workers keep their isolated Pi dir.
 
+Run `agent-role --list-teams` to list configured teams and resolved models.
+The current tab's team shows `(active)`, aliases show `preset -> model`, and
+omitted roles show `(default)`. Broken entries warn on stderr and exit 0; an
+invalid config or `teams` block exits non-zero.
+
 Worker launches inherit the tab's persisted team. Do not use a global preset
 to simulate a lineup. Pins protect each role's team baseline. A conflicting
 explicit `--team` on a worker is refused; an explicit `agent-role orchestrator
@@ -180,6 +185,7 @@ of its role file. The user can always tell you which model to use.
 |---|---|
 | Start | `agent-role <role>`, which prints `{"name", "role", "pane", "preset", "model"}` |
 | List worker roles | `agent-role --list` |
+| List configured teams | `agent-role --list-teams` |
 | Start the test measurer | `agent-role mutant` (budget model, side column) |
 | Start on another model | `agent-role <role> --preset <preset>` |
 | Switch the model | `agent-role --set-model <name> <preset>` |

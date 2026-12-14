@@ -58,6 +58,7 @@ works only inside herdr.
   -o, --orchestrator  pi or claude.
                       Default: \$HW_ORCHESTRATOR (now: ${HW_ORCHESTRATOR:-not set}), else pi.
   --team TEAM         Named model lineup; workers inherit it in this new tab.
+                      List: agent-role --list-teams
   -m, --model         The orchestrator's model.
                       Precedence: explicit -m > HW_MODEL > team assignment >
                       orchestrator's own default.

@@ -10,12 +10,14 @@
 #   agent-role --set-model NAME PRESET [--force]
 #   agent-role --restart NAME [--preset PRESET] [--force]
 #   agent-role --list
+#   agent-role --list-teams
 #   agent-role --models
 #   agent-role --stop NAME [NAME...]
 #   agent-role --snapshot [DIR]
 #
 # ROLE is a file in the roles directory (dev, reviewer, qa, pm, mutant), or orchestrator.
 # --list          list available worker roles.
+# --list-teams    list configured named teams and their model lineups.
 # --team TEAM     select a named lineup; workers inherit the tab binding.
 #                 Explicit `orchestrator --team TEAM` switches an idle tab
 #                 (refuses if any agents or tasks remain active in the tab).
@@ -1038,6 +1040,7 @@ role="" name="" where="" cwd=$PWD dry=0 preset_opt="" force=0 session="" chat=0 
 in_pane=0 pane_given=0
 team="" team_opt="" saved_team=0 client=pi validate=0 launch_dir=$agent_dir
 switch_from="" here_guard_file="" launch_guard_file="" here_guard_owned=0 meta_tmp="" lines=""
+argc=$#
 while (($#)); do
   case $1 in
     -h | --help) usage ;;
@@ -1046,6 +1049,10 @@ while (($#)); do
         [[ -f $file && ${file##*/} != _* ]] || continue
         basename "$file" .md
       done
+      exit ;;
+    --list-teams)
+      ((argc == 1)) || die "--list-teams takes no arguments"
+      list_teams
       exit ;;
     --stop)
       [[ $# -ge 2 ]] || usage 1

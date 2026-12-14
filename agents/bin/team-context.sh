@@ -418,3 +418,254 @@ bind_team() (
 
   fi
 )
+
+# Return 0 when $1 equals any remaining argument.
+role_in_list() { # needle [item...]
+  local needle=$1 item
+  shift
+  for item in "$@"; do
+    [[ $item == "$needle" ]] && return 0
+  done
+  return 1
+}
+
+# Format a non-empty assignment string (direct provider/model or preset alias)
+# using resolve_model(). Sets formatted_val and formatted_warn (empty if valid).
+format_team_value() { # scope role value
+  local scope=$1 r=$2 val=$3 resolved safe_val prefix for_role=""
+  formatted_val=""
+  formatted_warn=""
+  if [[ -n $scope ]]; then
+    prefix="agent-role: warning: $scope:"
+    for_role=" for '$r'"
+  else
+    prefix="agent-role: warning: role '$r':"
+  fi
+  if [[ $val == *[[:cntrl:]]* ]]; then
+    safe_val=$(jq -rn --arg s "$val" '$s | tojson')
+  else
+    if resolved=$(resolve_model "$val" 2>/dev/null && printf x); then
+      resolved=${resolved%$'\nx'}
+      if [[ -n $resolved && $resolved != *[[:cntrl:]]* ]]; then
+        if [[ $val == */* ]]; then
+          formatted_val=$resolved
+        else
+          formatted_val="$val -> $resolved"
+        fi
+        return 0
+      fi
+    fi
+    safe_val=$val
+  fi
+  if [[ $val == */* ]]; then
+    formatted_val="$safe_val (invalid)"
+    formatted_warn="$prefix invalid model assignment '$safe_val'$for_role"
+  else
+    formatted_val="$safe_val (missing preset)"
+    formatted_warn="$prefix preset '$safe_val'$for_role is not in $config"
+  fi
+}
+
+# Print one accumulated team block (called by list_teams).
+# Reads and mutates list_teams locals: cur_team, team_roles, team_vals,
+# default_*, first_team, active_team, active_matched.
+print_team_block() {
+  [[ -n $cur_team ]] || return 0
+  local j pad=12
+  if ((${#default_roles[@]} > 0)); then
+    for ((j = 0; j < ${#default_roles[@]}; j++)); do
+      role_in_list "${default_roles[j]}" "${team_roles[@]}" && continue
+      if [[ -n ${default_warns[j]} ]] && ((!default_warned[j])); then
+        echo "${default_warns[j]}" >&2
+        default_warned[j]=1
+      fi
+      team_roles+=("${default_roles[j]}")
+      team_vals+=("${default_vals[j]}")
+    done
+  fi
+  for ((j = 0; j < ${#team_roles[@]}; j++)); do
+    if ((${#team_roles[j]} > pad)); then pad=${#team_roles[j]}; fi
+  done
+  if ((first_team)); then first_team=0; else printf '\n'; fi
+  if [[ -n $active_team && $cur_team == "$active_team" ]]; then
+    active_matched=1
+    printf '%s (active)\n' "$cur_team"
+  else
+    printf '%s\n' "$cur_team"
+  fi
+  for ((j = 0; j < ${#team_roles[@]}; j++)); do
+    printf '  %-*s  %s\n' "$pad" "${team_roles[j]}" "${team_vals[j]}"
+  done
+}
+
+# Print a readable lineup of configured named teams.
+list_teams() {
+  [[ -f $config ]] || die "no config: $config (run agents/install.sh)"
+  [[ -r $config ]] || die "unreadable config: $config"
+
+  local records
+  if ! records=$(jq -sr '
+    def safe_text: if length == 0 or test("[[:cntrl:]]") then tojson else . end;
+    if length != 1 or (.[0] | type) != "object" then "ERR\tinvalid_config\t"
+    else
+      .[0] |
+      if .teams == null then "EMPTY\t\t"
+      elif (.teams | type) != "object" then "ERR\tinvalid_teams\t"
+      elif (.teams | length) == 0 then "EMPTY\t\t"
+      elif any(.teams | keys_unsorted[]; length == 0 or test("[[:cntrl:]]")) then
+        "ERR\tbad_team_name\t"
+      elif any(.teams | to_entries[]; (.value | type) != "object") then
+        "ERR\tbad_team\t" + first(.teams | to_entries[] | select((.value | type) != "object") | .key)
+      else
+        (.teams | to_entries[] |
+          ("T\t" + .key),
+          (.value as $m |
+            if ($m | has("orchestrator") | not) then
+              "R\torchestrator\tmissing\t"
+            else
+              $m.orchestrator as $v |
+              if ($v | type) != "string" or ($v | length) == 0 then
+                "R\torchestrator\tnon_string\t"
+              elif ($v | test("[[:cntrl:]]")) then
+                if ($v | contains("/")) then "R\torchestrator\tbad_model\t" + ($v | tojson)
+                else "R\torchestrator\tbad_preset\t" + ($v | tojson)
+                end
+              else
+                "R\torchestrator\tstr\t" + $v
+              end
+            end,
+            ($m | to_entries[] | select(.key != "orchestrator") |
+              if (.key | test("[[:cntrl:]]")) or (.key | test("^[A-Za-z0-9_-]+$") | not) then
+                "R\t" + (.key | safe_text) + "\tbad_role\t"
+              elif (.value | type) != "string" or (.value | length) == 0 then
+                "R\t" + .key + "\tnon_string\t"
+              elif (.value | test("[[:cntrl:]]")) then
+                if (.value | contains("/")) then "R\t" + .key + "\tbad_model\t" + (.value | tojson)
+                else "R\t" + .key + "\tbad_preset\t" + (.value | tojson)
+                end
+              else
+                "R\t" + .key + "\tstr\t" + .value
+              end
+            )
+          )
+        )
+      end
+    end' "$config"); then
+    die "invalid config: $config"
+  fi
+
+  local kind f1 f2 f3
+  IFS=$'\t' read -r kind f1 f2 <<<"$records"
+  if [[ $kind == ERR ]]; then
+    case $f1 in
+      invalid_config) die "invalid config: $config" ;;
+      invalid_teams) die "invalid teams in $config" ;;
+      bad_team_name) die "malformed team name in $config" ;;
+      bad_team) die "malformed team '$f2' in $config" ;;
+    esac
+  fi
+
+  local active_team="" active_matched=0 path
+  if [[ -n $tab ]]; then
+    path=$(team_path)
+    if [[ -e $path ]]; then
+      if ! active_team=$(jq -er '.team | select(type == "string" and length > 0 and (test("[[:cntrl:]]") | not))' "$path" 2>/dev/null); then
+        echo "agent-role: warning: invalid tab team context: $path" >&2
+        active_team=""
+      fi
+    fi
+  fi
+
+  if [[ $kind == EMPTY ]]; then
+    if [[ -n $active_team ]]; then
+      echo "agent-role: warning: active tab team '$active_team' is not in $config" >&2
+    fi
+    return 0
+  fi
+
+  # Precompute default worker role rows once from $roles_dir/*.md.
+  local -a default_roles=() default_vals=() default_warns=() default_warned=()
+  local role_file file d_role d_val d_disp d_warn formatted_val="" formatted_warn=""
+  for role_file in "$roles_dir"/*.md; do
+    [[ -f $role_file && ${role_file##*/} != _* ]] || continue
+    d_role=$(basename "$role_file" .md)
+    [[ $d_role != orchestrator ]] || continue
+    d_warn=""
+    if [[ ! -r $role_file ]]; then
+      d_disp='(unreadable) (default)'
+      d_warn="agent-role: warning: unreadable role file: $role_file"
+    else
+      file=$role_file
+      if ! d_val=$(fm preset 2>/dev/null); then
+        d_disp='(unreadable) (default)'
+        d_warn="agent-role: warning: unreadable role file: $role_file"
+      elif [[ -z $d_val ]]; then
+        d_disp='(no preset) (default)'
+        d_warn="agent-role: warning: role '$d_role' has no preset in $role_file"
+      else
+        format_team_value "" "$d_role" "$d_val"
+        d_disp="$formatted_val (default)"
+        d_warn=$formatted_warn
+      fi
+    fi
+    default_roles+=("$d_role")
+    default_vals+=("$d_disp")
+    default_warns+=("$d_warn")
+    default_warned+=(0)
+  done
+
+  local first_team=1 cur_team="" display
+  local -a team_roles=() team_vals=()
+  while IFS=$'\t' read -r kind f1 f2 f3; do
+    case $kind in
+      T)
+        print_team_block
+        cur_team=$f1
+        team_roles=()
+        team_vals=()
+        ;;
+      R)
+        display=""
+        case $f2 in
+          missing)
+            echo "agent-role: warning: team '$cur_team' has no orchestrator assignment" >&2
+            display='(missing)'
+            ;;
+          bad_role)
+            echo "agent-role: warning: team '$cur_team': invalid role name '$f1'" >&2
+            display='(invalid role name)'
+            ;;
+          non_string)
+            echo "agent-role: warning: team '$cur_team': invalid assignment for '$f1'" >&2
+            display='(invalid)'
+            ;;
+          bad_model)
+            echo "agent-role: warning: team '$cur_team': invalid model assignment '$f3' for '$f1'" >&2
+            display="$f3 (invalid)"
+            ;;
+          bad_preset)
+            echo "agent-role: warning: team '$cur_team': preset '$f3' for '$f1' is not in $config" >&2
+            display="$f3 (missing preset)"
+            ;;
+          str)
+            format_team_value "team '$cur_team'" "$f1" "$f3"
+            display=$formatted_val
+            [[ -z $formatted_warn ]] || echo "$formatted_warn" >&2
+            ;;
+          *) die "internal: bad team record status '$f2'" ;;
+        esac
+        if [[ $f2 != bad_role && $f1 != orchestrator && ! -f $roles_dir/$f1.md ]]; then
+          echo "agent-role: warning: team '$cur_team': no role file for '$f1'" >&2
+          display="$display (no role file)"
+        fi
+        team_roles+=("$f1")
+        team_vals+=("$display")
+        ;;
+    esac
+  done <<<"$records"
+  print_team_block
+
+  if [[ -n $active_team ]] && ((!active_matched)); then
+    echo "agent-role: warning: active tab team '$active_team' is not in $config" >&2
+  fi
+}
