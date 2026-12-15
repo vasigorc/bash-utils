@@ -15,7 +15,8 @@
 #   agent-role --stop NAME [NAME...]
 #   agent-role --snapshot [DIR]
 #
-# ROLE is a file in the roles directory (dev, reviewer, qa, pm, mutant), or orchestrator.
+# ROLE is a file in the roles directory (dev, reviewer, qa, pm, mutant,
+# clerk), or orchestrator.
 # --list          list available worker roles.
 # --list-teams    list configured named teams and their model lineups.
 # --team TEAM     select a named lineup; workers inherit the tab binding.
@@ -33,7 +34,8 @@
 #                 (herdr splits only right and down. For up and left the new
 #                 pane and the calling pane swap places.)
 # --pane side     use the side column on the right of the tab (default for pm,
-#                 qa, reviewer, mutant). The first side agent makes the column.
+#                 qa, reviewer, mutant, clerk). The first side agent makes the
+#                 column.
 # --pane PANE_ID  use an existing pane that is at a shell prompt
 # --here          start the client in the calling pane, with no split. The
 #                 pane must be at a shell prompt and must not host an agent.
@@ -910,7 +912,7 @@ orchestrator_model() {
 
 # Warn when the reviewer has the model family of dev or the orchestrator, or
 # when pm shares a model family with the orchestrator or the reviewer.
-# pm and dev may share a family; qa and mutant are unchecked.
+# pm and dev may share a family; qa, mutant, and clerk are unchecked.
 warn_families() {
   jq -rs '(map(select(.role == "reviewer" and .family != null))) as $rev
     | (map(select(.role == "pm" and .family != null))) as $pm

@@ -14,10 +14,10 @@ models. The current tab's team is marked `(active)`, preset aliases print as
 still exit 0; an invalid config or `teams` block exits non-zero.
 `config.example.json` includes these illustrative lineups:
 
-| Team | orchestrator | dev | reviewer | qa | pm | mutant |
-|---|---|---|---|---|---|---|
-| core | strong | coder | critic | critic | strong | budget |
-| primavera | critic | budget | strong | coder | strong | budget |
+| Team | orchestrator | dev | reviewer | qa | pm | mutant | clerk |
+|---|---|---|---|---|---|---|---|
+| core | strong | coder | critic | critic | strong | budget | budget |
+| primavera | critic | budget | strong | coder | strong | budget | budget |
 
 Starting a team starts only the selected member. Workers start on demand.
 Without a team, existing frontmatter presets and defaults stay unchanged.
@@ -87,13 +87,13 @@ herdr.
 | `skills/orchestrate/SKILL.md` | Orchestrator rules and commands (Pi and Claude Code) |
 | `roles/_base.md` | Rules that every role agent gets |
 | `roles/_task.md`, `roles/_chat.md` | Added by mode: `_task.md` (orchestrator and `STATUS:` report) by default, `_chat.md` (a person, no report) with `--chat` |
-| `roles/{dev,reviewer,qa,pm,mutant}.md` | One role each: frontmatter (`preset`, `tools`, `pane`) and a prompt |
+| `roles/{dev,reviewer,qa,pm,mutant,clerk}.md` | One role each: frontmatter (`preset`, `tools`, `pane`) and a prompt |
 | `roles/config.example.json` | Example machine config: preset models, extensions, extra tools |
 | `bin/agent-role` | Starts, stops and restarts role agents in herdr panes, changes their models, gives them tasks on stdin, and takes snapshots of the work tree |
 | `pi/extensions/role-reply.ts`, `pi/extensions/orch-wake.ts` | Async replies: the role agent writes a reply file when a task ends, and the Pi orchestrator wakes up (see the herdr guide). `install.sh` links `orch-wake.ts` into `~/.pi/agent/extensions` |
 | `install.sh` | Links the tools into your home directory |
 | `test/scratch-repo.sh` | Makes a tiny repo to test the setup |
-| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi |
+| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi |
 | `test/install-links.sh` | Test of the links that `install.sh` makes, in a temporary home |
 | `pi/settings.json` | Portable Pi settings (see `pi/README.md`) |
 
@@ -176,9 +176,25 @@ fallback when a team has no explicit mutant assignment.
 Give it the source files, the test files, the exact test command, and a
 notes directory outside the checkout. It requires a clean tree. Have
 reviewer check its proposed mutant list before the run. While it runs, no
-dev, other mutant, or read-only role may use that checkout. Take snapshots
-before and after the run; their ids must match. The role restores every
-source change byte for byte and reports evidence; it never edits tests.
+dev, other mutant, clerk, or read-only role may use that checkout. Take
+snapshots before and after the run; their ids must match. The role restores
+every source change byte for byte and reports evidence; it never edits tests.
+
+## Clerk role
+
+`clerk` handles bounded documentation, bookkeeping, and forge tasks from given
+facts. It uses the `budget` preset by default and opens in the `side` column.
+It never writes application code or makes design decisions.
+
+A repo-writing `clerk` counts as a checkout writer alongside `dev` and
+`mutant`. Never let two writers work at the same time in one checkout, and
+never let a writer work while a read-only role works there. Never let any
+`clerk` work in the same checkout while `dev` or `mutant` works there. A
+`clerk` using another directory via `--cwd` may work while `dev` works. A
+forge-only or read-only `clerk` may work alongside `reviewer`, `qa`, or `pm`.
+Treat it like a read-only role: take a snapshot before and after the run. If
+the ids differ, show `git diff --stat`, ask what to do, and never revert
+files yourself.
 
 
 ## Install
@@ -210,7 +226,8 @@ the machine:
 
 - `presets`: the model for each preset (`coder`, `strong`, `critic`,
   `budget`). Keep `critic` in a different model family from `coder`.
-  `budget` is a cheap model for mechanical work, such as the mutant role.
+  `budget` is a cheap model for mechanical work, such as the mutant and clerk
+  roles.
   You can add more presets, for example `auto` for a model router. See
   [Models](#models).
 - `pinned`: roles that keep the preset of their role file, for example
@@ -237,6 +254,7 @@ To use another model, give a preset name or a `provider/id`:
 | `agent-role --list` | Lists the available worker roles |
 | `agent-role --list-teams` | Lists the configured named teams and their model lineups |
 | `agent-role mutant` | Starts the test measurer on `budget` in the side column |
+| `agent-role clerk` | Starts the doc and forge clerk on `budget` in the side column |
 | `agent-role mutant --team primavera --dry-run` | Shows the team model and launch without starting an agent |
 | `AGENT_ROLES_PRESET=auto agent-role dev` | Starts each role that is not pinned on `auto` |
 | `agent-role --set-model NAME strong` | Switches a running agent with the Pi command `/model`. The session stays. This works also while the agent works: the next model request uses the new model. An agent that has had no task yet starts again in a new pane, as with `--restart`, and the command prints the new start |

@@ -18,7 +18,8 @@ typeset -g _HW_AGENTS=${${(%):-%x}:A:h:h:h}/agents
 #   +--------+-------+          +--------+-------+------+
 #
 # agent-role opens dev right of the orchestrator. The side column appears when
-# the first of pm, qa, or reviewer starts, and goes away when the last stops.
+# the first of pm, qa, reviewer, mutant, or clerk starts, and goes away when
+# the last stops.
 #
 # An option wins over its environment variable, which wins over the default:
 #   -o, --orchestrator  HW_ORCHESTRATOR  default: pi    (pi or claude)
@@ -70,9 +71,10 @@ works only inside herdr.
                               List: pi --list-models
                       claude: an alias or a model id, with no provider.
                               Examples: sonnet, opus, claude-sonnet-5-5.
-  -r, --role          Chat with one role agent (dev, reviewer, qa, pm, mutant) in the
-                      lower pane. There is no orchestrator. -m is then the
-                      preset of the role, and -o claude is refused.
+  -r, --role          Chat with one role agent (dev, reviewer, qa, pm, mutant,
+                      clerk) in the lower pane. There is no orchestrator. -m
+                      is then the preset of the role, and -o claude is
+                      refused.
   dir                 The working directory. Default: the current directory.
   label               The label. Default: the directory name.
   -h, --help          Show this help.

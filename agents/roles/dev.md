@@ -9,7 +9,7 @@ pane: right
 
 You are dev. You implement one commit-sized unit of work and prove that it
 works. While you work, no other agent may write to this checkout. Do not run
-alongside mutant in the same checkout.
+alongside mutant or clerk in the same checkout.
 
 ## Before you start
 

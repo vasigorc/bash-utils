@@ -55,13 +55,19 @@ and role agents in panes:
 - The **orchestrator** (`orch`) is the agent that you talk with. It can be Pi
   or Claude Code. It plans the work and gives tasks to the role agents.
 - The **role agents** are always Pi. dev opens right of the orchestrator.
-  pm, qa, reviewer, and mutant open in the **side** column, one under the other.
+  pm, qa, reviewer, mutant, and clerk open in the **side** column, one under
+  the other.
 - The side column is there only when you need it. The first of pm, qa,
-  reviewer, or mutant makes it. When the last of them stops, it goes away and
-  the layout returns to two rows.
-- dev is the primary implementation writer. mutant writes only temporary
-  mutations and must restore them. Never run mutant while dev or another
-  writer or test runner uses the same checkout.
+  reviewer, mutant, or clerk makes it. When the last of them stops, it goes
+  away and the layout returns to two rows.
+- Writers for a checkout are dev, mutant, and any repo-writing clerk. Never
+  let two writers work at the same time in one checkout, and never let a
+  writer work while a read-only role works there. Never let any clerk work in
+  the same checkout while dev or mutant works there. A clerk in another
+  directory via `--cwd` may work while dev works. A forge-only or read-only
+  clerk may work alongside reviewer, qa, or pm with before/after snapshots.
+  mutant writes only temporary mutations and must restore them. Never let
+  mutant work while another agent or anyone who runs tests uses that checkout.
 - The role prompts, models, and the `agent-role` launcher are in
   [agents](../../agents/README.md).
 - The project's `AGENTS.md` tells every agent which checks and tools to use.
@@ -140,7 +146,7 @@ Tell the orchestrator what you want and which roles to use. For example:
 > test-first, and have reviewer review it.
 
 - You do not have to name the `orchestrate` skill. When you ask for dev,
-  reviewer, qa, pm, or mutant, the orchestrator loads it.
+  reviewer, qa, pm, mutant, or clerk, the orchestrator loads it.
 - The orchestrator starts and stops the role agents with `agent-role`.
 - pm runs only when you ask for it. pm files issues only when the orchestrator
   tells it to.
@@ -211,11 +217,12 @@ To talk with one role agent yourself, with no orchestrator, run
 agent-role pm --chat --focus
 agent-role qa --chat --focus --preset strong
 agent-role mutant --chat --focus # plan a kill matrix; no concurrent checkout use
+agent-role clerk --chat --focus  # bounded doc, bookkeeping, or forge tasks
 ```
 
 `--chat` starts the role in chat mode. `--focus` moves the focus to the new
 pane. The agent opens in its usual pane (dev right of the pane that runs the
-command; pm, qa, reviewer, and mutant in the side column). The agent
+command; pm, qa, reviewer, mutant, and clerk in the side column). The agent
 talks like a normal chat. It does not end with a `STATUS:` line, and it does
 not use its report format unless you ask for it. Its limits stay: it does not
 commit, push or open PRs unless you tell it to.
@@ -226,7 +233,7 @@ Choose where the pane opens with `--pane`. `agent-role pm --chat --focus --pane 
 |---|---|
 | `right` | Right of the pane that runs the command (default for dev) |
 | `down`, `up`, `left` | Below, above, or left of that pane |
-| `side` | In the side column (default for pm, qa, reviewer, and mutant) |
+| `side` | In the side column (default for pm, qa, reviewer, mutant, and clerk) |
 | `PANE_ID` | In that pane, if it is at a shell prompt |
 
 herdr splits only right and down. For `up` and `left`, `agent-role` splits and
@@ -243,6 +250,7 @@ To start a new workspace for one role, with no orchestrator, use `hw -r`
 hw -r pm                 # nvim on top, pm below, focus in pm
 hw -r qa -m strong       # -m is the preset of the role
 hw -r mutant             # chat with mutant; exclusive checkout use for runs
+hw -r clerk              # chat with clerk for doc or forge tasks
 ```
 
 The lower pane runs the role in chat mode. The agent is named like any other
@@ -302,7 +310,7 @@ The orchestrator then also sees the new agent's name.
 
 | Task | Command |
 |---|---|
-| Start a role agent | `agent-role dev` (or `reviewer`, `qa`, `pm`, `mutant`) |
+| Start a role agent | `agent-role dev` (or `reviewer`, `qa`, `pm`, `mutant`, `clerk`) |
 | Start an agent in this pane, no split | `agent-role orchestrator --here` |
 | Preview the start command | `agent-role dev --dry-run` |
 | Start on another preset | `agent-role dev --preset strong` |
@@ -374,7 +382,7 @@ the work back:
 | Status `blocked` | A permission prompt or a dialog waits for input. | Read the pane and answer. |
 | A wait runs to its timeout after the agent finished | The wait used `--until done`. herdr changes `done` to `idle` when someone looks at the pane. | Wait without `--until`: it ends at `idle`, `done`, or `blocked`. |
 | An agent works for a long time. Its pane shows one command, and the `Elapsed` time grows. | The command does not end, for example a server or a watch mode. The bash tool in Pi has no default timeout. | `herdr agent send-keys <name> esc` stops the command. The orchestrator asks you after 15 minutes. |
-| The orchestrator reports that reviewer, qa, pm, or mutant left files changed | A check wrote a file that git does not ignore, or the agent edited a file. mutant deliberately writes temporary mutations, but must restore the checkout to its before-run snapshot. | Stop work and read `git diff --stat <before> <after>`. Ask before restoring files or adding output to `.gitignore`; never revert automatically. For mutant, verify byte-for-byte restoration and equal before/after snapshots before any retry. |
+| The orchestrator reports that reviewer, qa, pm, mutant, or a forge-only or read-only clerk left files changed | A check wrote a file that git does not ignore, or the agent edited a file. mutant deliberately writes temporary mutations, but must restore the checkout to its before-run snapshot. | Stop work and read `git diff --stat <before> <after>`. Ask before restoring files or adding output to `.gitignore`; never revert automatically. For mutant, verify byte-for-byte restoration and equal before/after snapshots before any retry. |
 | A task arrived changed, or a command in it ran | The task was in double quotes. | Use `agent-role --prompt <name> <<'TASK'`. |
 | `invalid_agent_name` | Names must be lower case: `[a-z][a-z0-9_-]`, 32 characters or fewer. | Use `--name`. |
 | `agent ... exists` | An agent with that name runs already. | `agent-role --stop <name>`, or use `--name`. |

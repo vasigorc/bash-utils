@@ -1,6 +1,6 @@
 ---
 name: orchestrate
-description: Run a team of Pi role agents (dev, reviewer, qa, pm, mutant) in herdr panes. Use when the user asks you to delegate work to dev, reviewer, qa, pm, or mutant, or to act as the orchestrator. Requires HERDR_ENV=1 and the agent-role command.
+description: Run a team of Pi role agents (dev, reviewer, qa, pm, mutant, clerk) in herdr panes. Use when the user asks you to delegate work to dev, reviewer, qa, pm, mutant, or clerk, or to act as the orchestrator. Requires HERDR_ENV=1 and the agent-role command.
 ---
 
 # Orchestrate role agents in herdr
@@ -50,6 +50,7 @@ team must assign its orchestrator.
 | qa | Tries to break the running system. Can change local test data, with an undo log. | side column |
 | pm | Goal, priority, and scope check. Files issues only when you tell it to. | side column |
 | mutant | Measures tests with a kill matrix; restores each source change. Uses budget. | side column |
+| clerk | Bounded doc, bookkeeping, and forge tasks from given facts. Uses budget. | side column |
 
 ## Flow
 
@@ -81,12 +82,22 @@ team must assign its orchestrator.
   - If qa must change data, say so in the task. Allow it only on a local
     target. qa proves that the target is local and keeps an undo log. See
     "qa shared files".
+- **clerk** executes bounded documentation, bookkeeping, and forge tasks from
+  facts that you give it. Skip clerk for one trivial command when you are idle.
+  Never let clerk work in the same checkout while dev or mutant works there. A
+  clerk using another directory via `--cwd` may work while dev works. Never let
+  two repo-writing clerks work at the same time, or a repo-writing clerk work
+  while a read-only role works, in the same checkout. A forge-only or read-only
+  clerk may work alongside reviewer, qa, or pm in a checkout. Treat it like a
+  read-only role: take `agent-role --snapshot <dir>` before and after the run.
 
 ## Rules
 
-- **One writer for each checkout.** Never start two dev agents on the same
-  checkout. Parallel writers need separate worktrees. Make them as the
-  project's `AGENTS.md` tells you.
+- **One writer for each checkout.** Writers are dev, mutant, and any
+  repo-writing clerk. Never let two writers work at the same time in one
+  checkout, and never let a writer work while a read-only role works there.
+  Parallel writers need separate worktrees. Make them as the project's
+  `AGENTS.md` tells you.
 - **Write complete tasks.** Give the goal, the scope, the files or areas, the
   checks to run, and what "done" means.
 - **Plan the what, not the code.** The plan and the tasks name the behavior,
@@ -94,16 +105,17 @@ team must assign its orchestrator.
   implementation for dev. Dev writes the code.
 - **Check the claims.** Do not trust reported output alone. Reviewer re-runs
   the checks. For important claims, run one check yourself.
-- **Read-only roles change no files.** reviewer, qa, and pm must not change
-  files in the checkout. qa can write only the notes file and the undo log
-  that the task names. Put them outside the checkout, for example in `/tmp`.
-  Before you give one of them a task, run `agent-role --snapshot <dir>`,
-  where `<dir>` is the checkout of the agent, and keep the id. When the task
-  ends, run it again. If the two ids are different, the task failed, also if
-  the reply says `STATUS: done`. Do not use its findings. Run
-  `git diff --stat <before> <after>`, show the result to the user, and ask what
-  to do. Do not restore files yourself.
-  - During the task, do not let dev or mutant work in the same checkout.
+- **Read-only roles change no files.** reviewer, qa, pm, and a forge-only or
+  read-only clerk must not change files in the checkout. qa can write only the
+  notes file and the undo log that the task names. Put them outside the
+  checkout, for example in `/tmp`. Before you give one of them a task, run
+  `agent-role --snapshot <dir>`, where `<dir>` is the checkout of the agent,
+  and keep the id. When the task ends, run it again. If the two ids are
+  different, the task failed, also if the reply says `STATUS: done`. Do not
+  use its findings. Run `git diff --stat <before> <after>`, show the result to
+  the user, and ask what to do. Do not restore files yourself.
+  - During the task, do not let dev, mutant, or a repo-writing clerk work in
+    the same checkout.
   - The check sees tracked and untracked files. It does not see ignored files
     (for example build caches) or containers.
   - If the checkout is not a git work tree, skip the check and tell the user.
@@ -112,7 +124,7 @@ team must assign its orchestrator.
   checkout. It needs a clean tree. Have it design the mutant list first, then
   have reviewer check the list for equivalent mutants before the run.
   Take `agent-role --snapshot <dir>` before the run and keep the id. Do not
-  let dev, another mutant, or a read-only role work in the same checkout
+  let dev, another mutant, clerk, or a read-only role work in the same checkout
   while mutant runs. It applies one mutant, runs the tests, and restores the
   file. When it ends, take another snapshot: the id must be the same. If it
   differs, the task failed. Show `git diff --stat <before> <after>` and ask
@@ -187,6 +199,7 @@ of its role file. The user can always tell you which model to use.
 | List worker roles | `agent-role --list` |
 | List configured teams | `agent-role --list-teams` |
 | Start the test measurer | `agent-role mutant` (budget model, side column) |
+| Start the doc and forge clerk | `agent-role clerk` (budget model, side column) |
 | Start on another model | `agent-role <role> --preset <preset>` |
 | Switch the model | `agent-role --set-model <name> <preset>` |
 | Start again, same session | `agent-role --restart <name> [--preset <preset>]` |

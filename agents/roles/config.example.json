@@ -12,7 +12,8 @@
       "reviewer": "critic",
       "qa": "critic",
       "pm": "strong",
-      "mutant": "budget"
+      "mutant": "budget",
+      "clerk": "budget"
     },
     "primavera": {
       "orchestrator": "critic",
@@ -20,7 +21,8 @@
       "reviewer": "strong",
       "qa": "coder",
       "pm": "strong",
-      "mutant": "budget"
+      "mutant": "budget",
+      "clerk": "budget"
     }
   },
   "extensions": [
