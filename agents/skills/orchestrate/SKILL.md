@@ -68,8 +68,11 @@ team must assign its orchestrator.
   change is not small: many files, a changed interface, or changed data. For a
   small, clear change, skip plan review and start dev.
 - **Pairing.** If the user wants to pair (to approve each RED and GREEN step),
-  do the work yourself in this session. Do not use dev. Then use reviewer one
-  time for each PR.
+  do the work yourself in this session. Before you change files, run
+  `herdr agent list`. If another role agent works in the checkout
+  (`agent_status` is `working` or `blocked`), do not change files. Wait for its
+  task to end, or ask the user. Do not use dev. Then use reviewer one time for
+  each PR.
 - **qa** runs after review, when a system to test is available. Name the
   target in the task: a local program or server, or a test system that
   `AGENTS.md` or the user names. Never give qa a system that real users or

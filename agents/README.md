@@ -82,7 +82,7 @@ herdr.
 
 | Path | What it is |
 |---|---|
-| `shared/ORCHESTRATOR.md` | Tells the orchestrator to load the `orchestrate` skill when you ask for a role |
+| `shared/ORCHESTRATOR.md` | Orchestrator prompt: default delegation to role agents, direct-work bounds, and ASD-STE100 reporting |
 | `shared/STYLE.md` | ASD-STE100 writing rules for the orchestrator only |
 | `skills/orchestrate/SKILL.md` | Orchestrator rules and commands (Pi and Claude Code) |
 | `roles/_base.md` | Rules that every role agent gets |

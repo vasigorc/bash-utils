@@ -140,13 +140,13 @@ do not clash. It gets two extra prompt files that no other agent gets:
 
 ## Work with the orchestrator
 
-Tell the orchestrator what you want and which roles to use. For example:
+Tell the orchestrator what you want. You do not need to name roles or the
+`orchestrate` skill. For example:
 
-> Add input validation to the signup form. Plan it, have dev implement it
-> test-first, and have reviewer review it.
+> Add input validation to the signup form.
 
-- You do not have to name the `orchestrate` skill. When you ask for dev,
-  reviewer, qa, pm, mutant, or clerk, the orchestrator loads it.
+- When a task fits a role (`dev`, `reviewer`, `qa`, `mutant`, or `clerk`), the
+  orchestrator loads the `orchestrate` skill and delegates by default.
 - The orchestrator starts and stops the role agents with `agent-role`.
 - pm runs only when you ask for it. pm files issues only when the orchestrator
   tells it to.
