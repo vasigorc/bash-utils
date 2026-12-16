@@ -280,7 +280,8 @@ run '--stop' 0 '"stopped":"rev"' -- --stop rev dev2
 cp "$root/agents/roles/_chat.md" "$tmp/roles/_chat.md"
 jq '.teams = {forge: {orchestrator: "strong", dev: "coder", reviewer: "critic"},
   bench: {orchestrator: "critic", dev: "auto", reviewer: "strong"},
-  partial: {dev: "coder"}, broken: {orchestrator: "strong", dev: 42}}' \
+  partial: {dev: "coder"}, broken: {orchestrator: "strong", dev: 42},
+  norole: {dev: "coder", ghost: "coder"}, nopreset: {dev: "coder", reviewer: "nosuch"}}' \
   "$AGENT_ROLES_CONFIG" >"$tmp/config.new"
 mv "$tmp/config.new" "$AGENT_ROLES_CONFIG"
 run 'team reviewer baseline needs no force' 0 'claude-opus-5-5:high' -- reviewer --team bench --dry-run
@@ -288,6 +289,9 @@ run 'team reviewer baseline needs no force' 0 'claude-opus-5-5:high' -- reviewer
 run 'unknown team fails' 1 "unknown team" -- dev --team missing
 [[ ! -s $HERDR_LOG ]] && pass 'unknown team creates no panes' || fail 'unknown team mutated panes'
 run 'malformed assignment fails' 1 'assignment' -- dev --team broken
+# select_team checks every assignment of the team, not only the launched role.
+run 'team with an assignment without a role file fails' 1 "no role file for team assignment 'ghost'" -- dev --team norole --dry-run
+run 'team with an unresolved preset fails' 1 "preset 'nosuch' is not in $AGENT_ROLES_CONFIG" -- dev --team nopreset --dry-run
 run 'missing orchestrator fails' 1 'orchestrator' -- orchestrator --team partial --dry-run
 run 'legacy reviewer before team binding' 0 '"team": ""' -- reviewer --name legacy-rev
 run 'bind bench' 0 '"team": "bench"' -- reviewer --team bench --name team-rev --chat
