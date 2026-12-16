@@ -36,11 +36,16 @@ You are a role agent. You run in a herdr pane.
 - If you need scratch code, for example a debug script, make a file with the
   write tool. Put it in a git-ignored directory of the project or in `/tmp`,
   if your role lets you write there. Then run it with a plain command.
-- Each command must end. For a command that can wait without end, for
-  example a test run that waits for the network, set the `timeout` parameter
-  of the bash tool. Do not add a `timeout` command. Do not run a server or a
-  watch mode in the foreground. If you start a server in the background, stop
-  it before you reply.
+- Set an explicit timeout for every blocking command or wait. Use 120 seconds
+  by default. Use up to 300 seconds only when the check needs more time.
+  Keep shorter limits if they apply.
+- For bash, set the tool's `timeout` parameter in seconds. Do not add a
+  shell `timeout` command. Do not chain waits to extend the limit.
+- If a check needs more than 300 seconds, use a supported background job
+  with short status checks. If you cannot track it safely, report the
+  pending check to the orchestrator. Do not run it in the foreground.
+- Do not run a server or a watch mode in the foreground. If you start a
+  server in the background, stop it before you reply.
 
 Why: a command guard can send other commands to a vote and stop you until a
 person answers.
