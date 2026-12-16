@@ -40,6 +40,31 @@ that is checked out.
   but keep the paradigm and the structure of the code base. Do not add
   functional machinery that the language and the code base do not use, for
   example a custom monad type.
+- Model data with types, not free-form maps or hashes: Rust structs and
+  enums, Ruby `Data.define` (or Sorbet `T::Struct`/`T::Enum` where the code
+  base uses Sorbet). Use named types, not tuples or tuple aliases, for records
+  with more than one field. Parse raw input into these types at the boundary.
+  Match your own enums exhaustively, with no catch-all branch. A foreign
+  `#[non_exhaustive]` enum needs a wildcard.
+- Pass time, randomness, and environment as arguments.
+- Prefer collection combinators (map, filter, fold) to loops and recursion.
+  Use recursion for recursive data and divide-and-conquer, with bounded
+  depth: by an invariant (such as a balanced tree) or by an explicit limit.
+  Rust and Ruby do not guarantee tail-call optimization. A local mutable
+  variable inside a pure function is acceptable.
+- Return expected failures as values (Rust `Result`; in Ruby, a typed outcome
+  if the code base has that pattern). Panic or raise for bugs. Raise for an
+  expected failure only where the language or the code base uses exceptions
+  for it. Catch only at the boundary, and never silently discard an error. An
+  unconditional fallback discards it: `unwrap_or`, `map_or`,
+  `unwrap_or_default`, or `.ok()` on a Rust `Result`, or a bare `rescue` with
+  a default value in Ruby. If the contract gives a default for one failure
+  (for example a missing file or env var), match that error and propagate the
+  others. In a Rust library API, return a typed error enum. Use a `String`
+  error only at a thin binary or CLI edge where no caller matches on it.
+- Prefer expressions to statements: assign the result of `if`/`case`/`match`.
+  Keep side effects out of the branches of an `if`/`case`/`match` that
+  produces a value. Use a statement when a branch has a side effect.
 - Write new tests in the style of the tests near them. Reuse their shared
   setup and helpers. Do not bypass them with one-off test doubles.
 - Change only what the task covers. If the plan or the task is wrong, stop and
