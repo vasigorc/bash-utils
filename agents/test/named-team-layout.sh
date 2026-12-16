@@ -7,9 +7,14 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/work"
 export PATH="$tmp/bin:$PATH" XDG_CACHE_HOME="$tmp/cache" XDG_STATE_HOME="$tmp/state"
 export AGENT_ROLES_CONFIG="$tmp/config.json" AGENT_ROLES_PI_DIR="$tmp/pi-agent"
+export AGENT_ROLES_DIR="$root/agents/roles"
+export AGENT_ROLES_STATE_DIR="$tmp/state/agent-roles"
 export PI_CODING_AGENT_DIR="$tmp/user-agent" HERDR_LOG="$tmp/herdr.log"
 export HERDR_ENV=1 HERDR_WORKSPACE_ID=wT HERDR_TAB_ID=ambient:t9 HERDR_PANE_ID=ambient:p9
-unset AGENT_ROLES_PRESET HW_MODEL HW_ORCHESTRATOR
+unset AGENT_ROLES_PRESET AGENT_ROLES_EXT_DIR AGENT_ROLES_HERE_TRIES AGENT_ROLES_LOCK_TRIES \
+  AGENT_ROLES_SCAN_PAUSE AGENT_ROLES_SWITCH_TRIES AGENT_ROLES_ASYNC AGENT_ROLES_ASYNC_MODE \
+  AGENT_ROLES_ASYNC_DIR AGENT_ROLES_ASYNC_SESSION AGENT_ROLES_ASYNC_PREFIX AGENT_ROLES_ASYNC_PID \
+  AGENT_ROLES_ASYNC_TOKEN HW_MODEL HW_ORCHESTRATOR
 ln -s "$root/agents/bin/agent-role" "$tmp/bin/agent-role"
 cat >"$AGENT_ROLES_CONFIG" <<'JSON'
 {"presets":{"coder":"anthropic/claude-sonnet-5-5","strong":"anthropic/claude-opus-5-5","critic":"openai/gpt-6.1-sol"},"teams":{"core":{"orchestrator":"strong","reviewer":"critic"},"primavera":{"orchestrator":"critic","reviewer":"strong"}},"pinned":["reviewer"]}

@@ -11,6 +11,10 @@ export AGENT_ROLES_CONFIG="$tmp/config.json" AGENT_ROLES_DIR="$tmp/roles"
 export XDG_CACHE_HOME="$tmp/cache"
 export AGENT_ROLES_PI_DIR="$tmp/pi-agent" PI_CODING_AGENT_DIR="$tmp/user-agent"
 export AGENT_ROLES_STATE_DIR="$tmp/state"
+unset AGENT_ROLES_PRESET AGENT_ROLES_EXT_DIR AGENT_ROLES_HERE_TRIES AGENT_ROLES_LOCK_TRIES \
+  AGENT_ROLES_SCAN_PAUSE AGENT_ROLES_SWITCH_TRIES AGENT_ROLES_ASYNC AGENT_ROLES_ASYNC_MODE \
+  AGENT_ROLES_ASYNC_DIR AGENT_ROLES_ASYNC_SESSION AGENT_ROLES_ASYNC_PREFIX \
+  AGENT_ROLES_ASYNC_PID AGENT_ROLES_ASYNC_TOKEN
 # The end of every pane export: the launch id (each launch has its own: the
 # check below replaces it with LAUNCH), the state root, and empty async
 # variables.
