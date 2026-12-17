@@ -87,6 +87,7 @@ herdr.
 | `shared/STYLE.md` | ASD-STE100 writing rules for the orchestrator only |
 | `shared/COMMITS.md` | Commit message rules (no `Co-authored-by:`, no AI attribution, no emoji, title and body form). Every role agent and the orchestrator get it, right after `_base.md` for a role agent and after `STYLE.md` for the orchestrator |
 | `skills/orchestrate/SKILL.md` | Orchestrator rules and commands (Pi and Claude Code) |
+| `shared/fp/{rust,ruby,typescript,go,java}.md` | Functional-style rules for one language each: data, immutability, matching, errors, iteration and recursion, effects, libraries. Only dev and reviewer are told to read them, on demand |
 | `roles/_base.md` | Rules that every role agent gets |
 | `roles/_task.md`, `roles/_chat.md` | Added by mode: `_task.md` (orchestrator and `STATUS:` report) by default, `_chat.md` (a person, no report) with `--chat` |
 | `roles/{dev,reviewer,qa,pm,mutant,clerk}.md` | One role each: frontmatter (`preset`, `tools`, `pane`) and a prompt |
@@ -96,7 +97,7 @@ herdr.
 | `pi/extensions/commit-guard.ts` | Pi extension that checks the commit message rules. It blocks a `git commit` command whose text has a `Co-authored-by:` or AI attribution line or an emoji. After a real new commit it warns about the title and body form. It fails open. `agent-role` and plain `hw`/`ht` load it for every Pi agent. `install.sh` copies it with the other extensions but does not link it |
 | `install.sh` | Links the tools into your home directory |
 | `test/scratch-repo.sh` | Makes a tiny repo to test the setup |
-| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh`, `test/commit-guard-launch.sh`, `test/commit-guard.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi, and unit tests of the extensions with a fake Pi API |
+| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh`, `test/commit-guard-launch.sh`, `test/commit-guard.sh`, `test/fp-launch.sh`, `test/fp-languages.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi, and unit tests of the extensions with a fake Pi API |
 | `test/install-links.sh` | Test of the links that `install.sh` makes, in a temporary home |
 | `pi/settings.json` | Portable Pi settings (see `pi/README.md`) |
 
@@ -462,6 +463,17 @@ or plain `hw`/`ht` starts. The orchestrator gets it after `STYLE.md`. A role
 agent gets it right after `_base.md`, and `_chat.md` stays last. If the file
 is missing, a note goes to stderr and the start goes on. Pi agents also load
 `pi/extensions/commit-guard.ts`; Claude Code has no such extension.
+
+The language files in `shared/fp/` are not in any prompt. `dev.md` and
+`reviewer.md` have a pointer line with the token `{{FP_DIR}}`. When
+`agent-role` builds the prompt of a role, it replaces the token by the
+absolute path of the dir. It uses `shared/fp` next to the roles dir (so
+`AGENT_ROLES_DIR` can bring its own), else the one next to `agent-role`. The
+replacement does not use `sed` or `${s//pat/rep}`: a path can hold `&`, `\`
+or `/`. A role file without the token (an older one) gets no pointer. The
+other roles and the orchestrator get none. The order of priority in the
+files is: `AGENTS.md`, the practice of the code base, functional style,
+general idiom.
 
 ## Notes
 

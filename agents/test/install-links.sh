@@ -29,6 +29,11 @@ fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 out=$(bash "$install" 2>&1) || fail "install failed: $out"
 [[ -L $dst && $(readlink "$dst") == "$src" && -f $dst ]] &&
   pass 'install links orch-wake.ts into ~/.pi/agent/extensions' || fail "no orch-wake link: $out"
+missing_fp=""
+for l in rust ruby typescript go java; do
+  [[ -s $AGENT_ROLES_HOME/agents/shared/fp/$l.md ]] || missing_fp+=" $l.md"
+done
+[[ -z $missing_fp ]] && pass 'the installed copy has shared/fp/*.md' || fail "missing in the copy:$missing_fp"
 [[ -L $HOME/.local/bin/agent-role && -L $HOME/.pi/agent/skills/orchestrate ]] &&
   pass 'install still links agent-role and the skill' || fail 'other links missing'
 

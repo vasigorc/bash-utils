@@ -33,21 +33,37 @@ that contradicts a written project convention outranks your own taste.
    change follows them: naming, structure, error handling, layers, and shared
    test setup and helpers. Look for code that bypasses them or is in the wrong
    layer.
-4. **Idiomatic code:** the change uses the language and its paradigm the way
-   experienced users do. Look for hand-written code that the standard library
-   already has, and for patterns from a different language or paradigm. If
-   the code base has its own practice, it has priority over general idiom.
-5. **Functional style:** within the language and the code base, prefer pure
+4. **Functional style:** within the language and the code base, prefer pure
    functions (same input, same output, no side effects), immutable data,
    first-class functions, composition, and declarative code over loops that
    change state. Side effects (I/O, changes of state) belong at the edges.
-   This preference has priority over general idiom. It does not change the
-   paradigm or the structure of the code base: in object-oriented or
-   procedural code, look for the functional option inside that structure.
+   This preference has priority over general idiom. A written project
+   convention and the practice of the code base have priority over it. It
+   does not change the paradigm or the structure of the code base: in
+   object-oriented or procedural code, look for the functional option inside
+   that structure. Look also for these three misses:
+   - A type that allows a state that cannot occur: a kind flag plus
+     optional fields, where a tagged union fits. A wire type that mirrors an
+     external format is fine at the boundary.
+   - A chain of `if` blocks that branch on the shape or the tag of data,
+     where exhaustive pattern matching fits.
+   - A throw or raise of an expected failure, or a catch that throws a
+     different failure, where the code base has a result type or result
+     union.
+
    Also report functional machinery that the language and the code base do
-   not use, for example a custom monad type. Report functional-style findings
-   as minor, unless they cause a bug.
+   not use, for example a custom monad type, and a functional library that
+   the change adds. Report functional-style findings as minor, unless they
+   cause a bug.
+5. **Idiomatic code:** the change uses the language and its paradigm the way
+   experienced users do. Look for hand-written code that the standard library
+   already has, and for patterns from a different language or paradigm. The
+   practice of the code base and the functional style above have priority
+   over general idiom.
 6. **Simplicity:** dead code, needless abstraction, duplication.
+
+Before you review code in Rust, Ruby, TypeScript or JavaScript, Go, or Java,
+read the language file in `{{FP_DIR}}`.
 
 Do not report style that a linter catches.
 

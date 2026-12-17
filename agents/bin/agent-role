@@ -748,6 +748,43 @@ fm() { awk -v k="$1" 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {exit}
 # Role body without frontmatter.
 body() { awk 'NR==1 && /^---$/ {f=1; next} f==1 && /^---$/ {f=2; next} f!=1' "$file"; }
 
+# Replace each TOKEN in TEXT by VALUE. A path can hold &, \ or /, so do not
+# use sed, awk gsub, or ${s//pat/rep}: bash 5.2+ expands & in the replacement.
+# Cut the text at the token with prefix and suffix removal (bash 3.2 too).
+replace_token() { # text token value
+  local rest=$1 out=""
+  while [[ $rest == *"$2"* ]]; do
+    out=$out${rest%%"$2"*}$3
+    rest=${rest#*"$2"}
+  done
+  printf '%s' "$out$rest"
+}
+
+# The dir of the language files (shared/fp): next to the roles dir if it is
+# there (so AGENT_ROLES_DIR can bring its own), else next to this script. An
+# absolute path. A dir that is there gets its physical path: with a symlink as
+# the roles dir, the kernel follows ".." from the link target, so a text-only
+# cleanup would name another dir. A missing dir gets the text cleanup.
+fp_dir() {
+  local d=$roles_dir/../shared/fp
+  [[ -d $d ]] || d=$here/../shared/fp
+  if [[ -d $d ]]; then (cd "$d" && pwd -P); else norm_path "$d"; fi
+}
+
+# The role body, with {{FP_DIR}} replaced by the dir of the language files. A
+# role file without the token gets nothing.
+role_body() {
+  local text dir
+  text=$(body)
+  if [[ $text == *"{{FP_DIR}}"* ]]; then
+    dir=$(fp_dir)
+    [[ -d $dir ]] ||
+      echo "agent-role: note: $dir is missing, so the language files cannot be read." >&2
+    text=$(replace_token "$text" '{{FP_DIR}}' "$dir")
+  fi
+  printf '%s\n' "$text"
+}
+
 need_herdr() {
   [[ ${HERDR_ENV:-} == 1 && -n $self && -n $tab ]] || die "run this inside a herdr pane"
 }
@@ -1187,7 +1224,7 @@ elif ((chat)); then
   {
     [[ -f $roles_dir/_base.md ]] && { cat "$roles_dir/_base.md"; echo; }
     commit_rules
-    body
+    role_body
     echo
     cat "$roles_dir/_chat.md"
   } >"$prompt"
@@ -1197,7 +1234,7 @@ else
     [[ -f $roles_dir/_base.md ]] && { cat "$roles_dir/_base.md"; echo; }
     commit_rules
     [[ -f $roles_dir/_task.md ]] && { cat "$roles_dir/_task.md"; echo; }
-    body
+    role_body
   } >"$prompt"
 fi
 

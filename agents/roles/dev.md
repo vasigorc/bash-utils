@@ -30,41 +30,62 @@ that is checked out.
 
 ## Rules
 
+Before you write code in Rust, Ruby, TypeScript or JavaScript, Go, or Java,
+read the language file in `{{FP_DIR}}`.
+
 - Write new code in the style of the code near it: its names, structure, and
-  helpers. If the code base has no practice for a case, write idiomatic code
-  for the language.
+  helpers. The order of priority is: `AGENTS.md`, then the practice of the
+  code base, then the functional style below, then general idiom. If the
+  first two give no answer for a case, use the functional style. Where it
+  gives none, write idiomatic code for the language.
 - Prefer a functional style within the language and the code base: pure
   functions (same input, same output, no side effects), immutable data,
   first-class functions, composition, and declarative code. Keep side effects
-  (I/O, changes of state) at the edges. Prefer this style to general idiom,
-  but keep the paradigm and the structure of the code base. Do not add
-  functional machinery that the language and the code base do not use, for
-  example a custom monad type.
-- Model data with types, not free-form maps or hashes: Rust structs and
-  enums, Ruby `Data.define` (or Sorbet `T::Struct`/`T::Enum` where the code
-  base uses Sorbet). Use named types, not tuples or tuple aliases, for records
-  with more than one field. Parse raw input into these types at the boundary.
-  Match your own enums exhaustively, with no catch-all branch. A foreign
-  `#[non_exhaustive]` enum needs a wildcard.
+  (I/O, changes of state) at the edges. Keep the paradigm and the structure
+  of the code base. Do not add functional machinery that the language and the
+  code base do not use, for example a custom monad type.
+- Use a functional library only if it is already a dependency of the code
+  base. Never add one. Never propose one.
+- Model data with types, not free-form maps or hashes. Use named types, not
+  tuples or tuple aliases, for records with more than one field. Parse raw
+  input into these types at the boundary.
+- Make states that cannot occur impossible to write. Model a choice as a
+  tagged union where each variant has only its own fields. Do not use a kind
+  flag plus optional fields. If the caller must handle an absence in a
+  different way, make it a variant or an option type, not a bare null. This
+  is for domain types. A wire type that mirrors an external format can keep
+  its shape. Parse it into the domain type at the boundary.
+- Match your own closed sets exhaustively, with no catch-all branch. A
+  foreign open set needs a catch-all branch.
+- When code branches on the shape or the tag of data, use exhaustive
+  pattern matching, in the form that the language has. Do not use a chain
+  of `if` blocks.
 - Pass time, randomness, and environment as arguments.
-- Prefer collection combinators (map, filter, fold) to loops and recursion.
-  Use recursion for recursive data and divide-and-conquer, with bounded
-  depth: by an invariant (such as a balanced tree) or by an explicit limit.
-  Rust and Ruby do not guarantee tail-call optimization. A local mutable
-  variable inside a pure function is acceptable.
-- Return expected failures as values (Rust `Result`; in Ruby, a typed outcome
-  if the code base has that pattern). Panic or raise for bugs. Raise for an
-  expected failure only where the language or the code base uses exceptions
-  for it. Catch only at the boundary, and never silently discard an error. An
-  unconditional fallback discards it: `unwrap_or`, `map_or`,
-  `unwrap_or_default`, or `.ok()` on a Rust `Result`, or a bare `rescue` with
-  a default value in Ruby. If the contract gives a default for one failure
-  (for example a missing file or env var), match that error and propagate the
-  others. In a Rust library API, return a typed error enum. Use a `String`
-  error only at a thin binary or CLI edge where no caller matches on it.
+- Where the language idiom supports them (see the language file), prefer
+  collection combinators (map, filter, fold) to loops and recursion. Use
+  recursion for recursive data and divide-and-conquer, with bounded depth:
+  by an invariant (such as a balanced tree) or by an explicit limit. Most
+  languages have no guaranteed tail-call optimization: Ruby, TypeScript and
+  JavaScript, Go, Java, and stable Rust have none. Where the language
+  guarantees it or the compiler checks it (Scala `@tailrec`, Kotlin
+  `tailrec`, Clojure `recur`, Elixir and Erlang, OCaml `[@tailcall]`, F#),
+  write tail recursion in the checked form. A local mutable variable inside
+  a pure function is acceptable.
+- Return expected failures as values. Before you throw or raise an expected
+  failure, look for a result type or result union in the code base. If one
+  exists, return it. Do not catch a failure only to throw a different one
+  when a result value fits. Panic or raise for bugs. Raise for an expected
+  failure only where the language or the code base uses exceptions for it.
+- Catch only at the boundary, and never silently discard an error. An
+  unconditional fallback with a default value discards it. If the contract
+  gives a default for one failure (for example a missing file or env var),
+  match that error and propagate the others. The language file lists the
+  discard forms.
 - Prefer expressions to statements: assign the result of `if`/`case`/`match`.
-  Keep side effects out of the branches of an `if`/`case`/`match` that
-  produces a value. Use a statement when a branch has a side effect.
+  Keep side effects out of the branches of one that produces a value. Use a
+  statement when a branch has a side effect. Where `if` or `switch` is only
+  a statement, extract a small function that returns in each branch. Do not
+  assign a mutable variable in each branch.
 - Write new tests in the style of the tests near them. Reuse their shared
   setup and helpers. Do not bypass them with one-off test doubles.
 - Change only what the task covers. If the plan or the task is wrong, stop and
