@@ -118,6 +118,58 @@ else
   failures=$((failures + 1))
 fi
 
+# The plain hw/ht orchestrator gets the commit rules after the writing style,
+# and a Pi one loads the commit-guard extension.
+prompt=$XDG_CACHE_HOME/agent-roles/orchestrator.md
+: >"$HERDR_LOG.args"
+zsh -f -c 'source "$1"; hw "$2"' _ "$root/terminals/herdr/herdr.zsh" "$tmp" >/dev/null
+style_line=$(grep -n -m1 '^# Writing style: ASD-STE100' "$prompt" | cut -d: -f1 || true)
+commits_line=$(grep -n -m1 '^# Commit messages' "$prompt" | cut -d: -f1 || true)
+if [[ -n $style_line && -n $commits_line ]] && ((style_line < commits_line)); then
+  echo 'PASS: the hw orchestrator prompt has the commit rules after the writing style'
+else
+  echo 'FAIL: the hw orchestrator prompt lacks the commit rules after the writing style'
+  failures=$((failures + 1))
+fi
+if grep -q -- "-e .*agents/pi/extensions/commit-guard.ts" "$HERDR_LOG.args"; then
+  echo 'PASS: a Pi orchestrator loads commit-guard.ts'
+else
+  echo 'FAIL: a Pi orchestrator does not load commit-guard.ts'; cat "$HERDR_LOG.args"
+  failures=$((failures + 1))
+fi
+: >"$HERDR_LOG.args"
+zsh -f -c 'source "$1"; hw -o claude "$2"' _ "$root/terminals/herdr/herdr.zsh" "$tmp" >/dev/null
+if grep -q commit-guard "$HERDR_LOG.args"; then
+  echo 'FAIL: a Claude Code orchestrator loads commit-guard.ts'
+  failures=$((failures + 1))
+else
+  echo 'PASS: a Claude Code orchestrator does not load commit-guard.ts'
+fi
+if grep -q '^# Commit messages' "$prompt"; then
+  echo 'PASS: the Claude Code orchestrator prompt has the commit rules'
+else
+  echo 'FAIL: the Claude Code orchestrator prompt lacks the commit rules'
+  failures=$((failures + 1))
+fi
+
+# A copy of the repo without COMMITS.md and commit-guard.ts: a note on stderr
+# for each, and hw goes on.
+copy=$tmp/copy
+mkdir -p "$copy/terminals/herdr"
+cp -R "$root/agents" "$copy/agents"
+cp "$root/terminals/herdr/herdr.zsh" "$copy/terminals/herdr/"
+rm -f "$copy/agents/shared/COMMITS.md" "$copy/agents/pi/extensions/commit-guard.ts"
+: >"$HERDR_LOG.args"
+if zsh -f -c 'source "$1"; hw "$2"' _ "$copy/terminals/herdr/herdr.zsh" "$tmp" >/dev/null 2>"$tmp/err" &&
+  grep -q 'hw: note: .*COMMITS.md is missing' "$tmp/err" &&
+  grep -q 'hw: note: .*commit-guard.ts is missing' "$tmp/err" &&
+  ! grep -q commit-guard "$HERDR_LOG.args"; then
+  echo 'PASS: hw notes a missing COMMITS.md and commit-guard.ts, and goes on'
+else
+  echo 'FAIL: hw must note a missing COMMITS.md and commit-guard.ts, and go on'; cat "$tmp/err"
+  failures=$((failures + 1))
+fi
+
 export START_FAIL=1
 : >"$HERDR_LOG"
 if zsh -f -c 'source "$1"; ht "$2"' _ \

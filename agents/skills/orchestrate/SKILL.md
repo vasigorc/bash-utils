@@ -135,10 +135,11 @@ team must assign its orchestrator.
 - **Approvals.** The user approves the plan before dev starts. Follow
   `AGENTS.md` for who commits and who pushes.
 - **Commit messages.** Suggest a commit message in your final report. Use the
-  convention in `AGENTS.md`. If it has none, use the convention of the recent
-  `git log`. If there is no clear convention, use Conventional Commits:
-  `type(scope): summary`, for example `feat(slug): add slugify`. Correct the
-  message from dev if it does not follow this rule.
+  convention in `AGENTS.md`, else the recent `git log`, else Conventional
+  Commits (`type(scope): summary`, imperative, lowercase, no final period).
+  Never add a `Co-authored-by:` trailer, an AI attribution line, or an emoji.
+  Put "no Co-authored-by, no emoji" in each task that can make a commit.
+  Correct the message from dev if it does not follow these rules.
 - **Stop agents at the end.** The end is when the user's request that needed
   the agents is done. It is not the end of the chat. Then stop each agent
   that you started, in one command: `agent-role --stop <name> <name>`.

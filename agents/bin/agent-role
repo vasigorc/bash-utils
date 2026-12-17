@@ -1165,20 +1165,28 @@ name_re='^[a-z][a-z0-9_-]{0,31}$'
   die "agent name '$name' is not valid for herdr (want $name_re)"
 safe_component "$prefix" || die "the tab id gives a bad prefix: $prefix"
 
-# One prompt file. Task mode: base rules, the orchestrator rules (_task.md), then
-# the role. Chat mode: base rules, the role, then the chat rules (_chat.md) last,
-# so they override the Reply section of the role. The chat file has its own name:
-# a chat and a task agent of one role can run together. The writing style
-# applies only to the orchestrator (see hw), so it is not in role prompts.
+# One prompt file. Task mode: base rules, the commit message rules (COMMITS.md),
+# the orchestrator rules (_task.md), then the role. Chat mode: base rules, the
+# commit message rules, the role, then the chat rules (_chat.md) last, so they
+# override the Reply section of the role. The orchestrator gets the commit rules
+# after the writing style. The chat file has its own name: a chat and a task
+# agent of one role can run together. The writing style applies only to the
+# orchestrator (see hw), so it is not in role prompts.
+commits_file=$here/../shared/COMMITS.md
+[[ -f $commits_file ]] ||
+  echo "agent-role: note: $commits_file is missing, so $name gets no commit message rules." >&2
+# The commit rules and a blank line. Nothing when the file is missing.
+commit_rules() { [[ ! -f $commits_file ]] || { cat "$commits_file"; echo; }; }
 mkdir -p "$cache"
 if [[ $role == orchestrator ]]; then
   prompt=$cache/orchestrator.md
-  { cat "$here/../shared/ORCHESTRATOR.md"; echo; cat "$here/../shared/STYLE.md"; } >"$prompt"
+  { cat "$here/../shared/ORCHESTRATOR.md"; echo; cat "$here/../shared/STYLE.md"; echo; commit_rules; } >"$prompt"
 elif ((chat)); then
   [[ -f $roles_dir/_chat.md ]] || die "no chat rules: $roles_dir/_chat.md"
   prompt=$cache/$role.chat.md
   {
     [[ -f $roles_dir/_base.md ]] && { cat "$roles_dir/_base.md"; echo; }
+    commit_rules
     body
     echo
     cat "$roles_dir/_chat.md"
@@ -1187,6 +1195,7 @@ else
   prompt=$cache/$role.md
   {
     [[ -f $roles_dir/_base.md ]] && { cat "$roles_dir/_base.md"; echo; }
+    commit_rules
     [[ -f $roles_dir/_task.md ]] && { cat "$roles_dir/_task.md"; echo; }
     body
   } >"$prompt"
@@ -1210,6 +1219,17 @@ if [[ $role == orchestrator ]]; then
   fi
 else
   args=(${exts[@]+"${exts[@]}"} --append-system-prompt "$prompt")
+fi
+# Every Pi agent checks its commit messages (see pi/extensions/commit-guard.ts).
+# Claude Code has no such extension.
+commit_guard_ext=${AGENT_ROLES_EXT_DIR:-$here/../pi/extensions}/commit-guard.ts
+if [[ $client == pi ]]; then
+  if [[ -f $commit_guard_ext ]]; then
+    args=(-e "$commit_guard_ext" "${args[@]}")
+  else
+    echo "agent-role: note: $commit_guard_ext is missing, so $name does not" \
+      "check its commit messages." >&2
+  fi
 fi
 [[ -z $model ]] || args+=(--model "$(if [[ $client == claude ]]; then echo "${model#anthropic/}"; else echo "$model"; fi)")
 # Task mode: the agent writes a reply file when a task ends (see

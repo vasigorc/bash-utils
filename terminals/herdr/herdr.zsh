@@ -136,11 +136,16 @@ EOF
   fi
 
   if [[ -z $role && -z $team ]]; then
-    # The orchestrator's extra prompt: its role, then the writing style. Only
-    # the orchestrator gets these. Role agents do not.
+    # The orchestrator's extra prompt: its role, the writing style, then the
+    # commit message rules. Only the orchestrator gets the role and the style.
+    # Role agents get the commit rules from agent-role.
     prompt=${XDG_CACHE_HOME:-$HOME/.cache}/agent-roles/orchestrator.md
+    local commits=$_HW_AGENTS/shared/COMMITS.md
     mkdir -p ${prompt:h}
-    { cat $_HW_AGENTS/shared/ORCHESTRATOR.md && print && cat $_HW_AGENTS/shared/STYLE.md } >| $prompt 2>/dev/null
+    [[ -f $commits ]] ||
+      print -u2 "$cmd: note: $commits is missing, so the orchestrator gets no commit message rules."
+    { cat $_HW_AGENTS/shared/ORCHESTRATOR.md && print && cat $_HW_AGENTS/shared/STYLE.md &&
+      { [[ ! -f $commits ]] || { print && cat $commits } } } >| $prompt 2>/dev/null
     # For pi, a preset name of the agent-roles config gives its model. Any
     # other value goes to pi as it is.
     if [[ $kind == pi && -n $model && $model != */* ]]; then
@@ -152,6 +157,14 @@ EOF
     # does not wait in the foreground. Claude Code has no such extension.
     [[ $kind == pi && -f $_HW_AGENTS/pi/extensions/orch-wake.ts ]] &&
       args+=(-e $_HW_AGENTS/pi/extensions/orch-wake.ts)
+    # A Pi orchestrator checks its commit messages (commit-guard.ts).
+    if [[ $kind == pi ]]; then
+      if [[ -f $_HW_AGENTS/pi/extensions/commit-guard.ts ]]; then
+        args+=(-e $_HW_AGENTS/pi/extensions/commit-guard.ts)
+      else
+        print -u2 "$cmd: note: $_HW_AGENTS/pi/extensions/commit-guard.ts is missing, so the orchestrator does not check its commit messages."
+      fi
+    fi
     if [[ -s $prompt ]]; then
       case $kind in
         pi) args+=(--append-system-prompt "$prompt") ;;

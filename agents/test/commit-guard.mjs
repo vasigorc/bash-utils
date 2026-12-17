@@ -1,0 +1,500 @@
+// Unit tests for pi/extensions/commit-guard.ts, with a fake Pi API. No model is
+// called. Run: node test/commit-guard.mjs
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+const root = path.resolve(import.meta.dirname, "../pi/extensions");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "commit-guard-"));
+process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
+let n = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    console.log(`PASS: ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL: ${name}\n${e.stack}`);
+  }
+}
+
+// The environment of a test: a private state dir, no inherited agent-roles
+// variables, and a git that reads no user or system config.
+for (const k of Object.keys(process.env)) if (k.startsWith("AGENT_ROLE")) delete process.env[k];
+Object.assign(process.env, {
+  AGENT_ROLES_STATE_DIR: fs.mkdtempSync(path.join(tmp, "state-")),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+});
+
+const GUARD = Symbol.for("agent-roles.commit-guard.registered");
+const mod = await import(`${root}/commit-guard.ts?case=${n++}`);
+const { checkCommitMessage, blockReasons, isConventionalHistory, repoDirOf, MAX_PENDING } = mod;
+
+// Register the extension on a fake Pi API. A second load in the same process
+// registers nothing, so a test that wants a fresh one clears the guard.
+async function load({ fresh = true } = {}) {
+  if (fresh) delete globalThis[GUARD];
+  const m = await import(`${root}/commit-guard.ts?case=${n++}`);
+  const handlers = {};
+  m.default({ on: (ev, fn) => (handlers[ev] = fn) });
+  return handlers;
+}
+
+// Run fn with these environment values, then restore them.
+async function withEnv(vars, fn) {
+  const old = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(old)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+  }
+}
+
+// A git that only logs its arguments, to prove that no git runs.
+const stubBin = path.join(tmp, "stubbin");
+const stubLog = path.join(tmp, "stub-git.log");
+fs.mkdirSync(stubBin);
+fs.writeFileSync(path.join(stubBin, "git"), `#!/bin/sh\necho "$*" >> "${stubLog}"\nexit 1\n`, { mode: 0o755 });
+const emptyBin = path.join(tmp, "emptybin");
+fs.mkdirSync(emptyBin);
+const stubCalls = () => (fs.existsSync(stubLog) ? fs.readFileSync(stubLog, "utf8").trim() : "");
+
+const git = (dir, ...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+function makeRepo(subjects = []) {
+  const dir = fs.mkdtempSync(path.join(tmp, "repo-"));
+  git(dir, "init", "-q", "-b", "main");
+  for (const s of subjects) git(dir, "commit", "-q", "--allow-empty", "-m", s);
+  return dir;
+}
+const conventional = ["feat: a", "fix: b", "docs: c", "chore: d"];
+
+// One bash tool run: tool_call, the action of the command, tool_result.
+async function run(handlers, { command, cwd, act, id = `call-${n++}`, isError = false }) {
+  const call = await handlers.tool_call(
+    { type: "tool_call", toolName: "bash", toolCallId: id, input: { command } },
+    { cwd },
+  );
+  if (call?.block) return { call, result: undefined };
+  act?.();
+  const result = await handlers.tool_result(
+    { type: "tool_result", toolName: "bash", toolCallId: id, input: { command }, isError, content: [{ type: "text", text: "ok" }] },
+    { cwd },
+  );
+  return { call, result };
+}
+const noteOf = (result) => result?.content?.at(-1)?.text ?? "";
+const commit = (dir, msg) => () => git(dir, "commit", "-q", "--allow-empty", "-m", msg);
+
+// ---------------------------------------------------------------- the message
+
+const warns = (msg, re, opts = { conventional: true }) => checkCommitMessage(msg, opts).some((v) => re.test(v));
+const clean = (msg, opts = { conventional: true }) => assert.deepEqual(checkCommitMessage(msg, opts), []);
+
+await test("good titles and messages have no violations", () => {
+  for (const m of [
+    "feat(agents): add commit guard",
+    "fix!: drop the old flag",
+    "docs: update README",
+    "fix(ci): HTTP server timeout",
+    "feat: OAuth2 login",
+    "chore: fixed-width table",
+    "feat(agents): block Co-authored-by trailers",
+    "feat: add thing\n\nExplain why in a short body.\n",
+    "feat: add thing\n\nbody\n\nReviewed-by: A <a@example.com>\nCloses: #12",
+  ]) clean(m);
+});
+
+await test("a Co-authored-by trailer is a violation, in both cases", () => {
+  assert.ok(warns("feat: x\n\nbody\n\nCo-authored-by: A <a@example.com>", /attribution/i));
+  assert.ok(warns("feat: x\n\nbody\n\nco-authored-by: A <a@example.com>", /attribution/i));
+});
+
+await test("Generated with, Generated by and Assisted-by lines are violations", () => {
+  assert.ok(warns("feat: x\n\nGenerated with a tool", /attribution/i));
+  assert.ok(warns("feat: x\n\nGenerated by a tool", /attribution/i));
+  assert.ok(warns("feat: x\n\nAssisted-by: a tool", /attribution/i));
+});
+
+await test("an emoji is a violation", () => {
+  assert.ok(warns("feat: add rocket \u{1F680}", /emoji/i));
+  assert.ok(warns("fix: warn \u26A0\uFE0F user", /emoji/i));
+  assert.ok(warns("feat: x\n\nbody \u{1F389} here", /emoji/i));
+});
+
+await test("digits, #, *, arrows, dots, dashes and (c) are not emoji", () => {
+  for (const m of [
+    "fix: handle 404 and #123",
+    "feat: use * glob",
+    "feat: map a \u2192 b",
+    "feat: a \u00B7 b",
+    "feat: a \u2014 b",
+    "feat: add \u00A9 header",
+    "feat: add \u00AE and \u2122 marks",
+  ]) assert.ok(!warns(m, /emoji/i), m);
+});
+
+await test("title rules: format, period, capital, past tense", () => {
+  assert.ok(warns("feat: add thing.", /period/i));
+  assert.ok(warns("feat: Add thing", /capital/i));
+  assert.ok(warns("feat: added thing", /past tense/i));
+  assert.ok(warns("feat: Fixes thing", /past tense|capital/i));
+  assert.ok(warns("Add thing", /title must look like/i));
+  assert.ok(warns("feat:missing space", /title must look like/i));
+  assert.ok(warns("Feat: add thing", /title must look like/i));
+  assert.ok(!warns("feat: HTTP support", /capital/i));
+  assert.ok(!warns("feat: OAuth2 login", /capital/i));
+  assert.ok(!warns("chore: fixed-width table", /past tense/i));
+});
+
+await test("body rules: blank line after the title", () => {
+  assert.ok(warns("feat: x\nbody right away", /blank line/i));
+  clean("feat: x\n\nbody after a blank line");
+});
+
+await test("body rules: lines over 72 columns, with exemptions", () => {
+  const long = "word ".repeat(16).trim(); // 79 columns
+  assert.ok(long.length > 72);
+  assert.ok(warns(`feat: x\n\n${long}`, /columns/));
+  clean(`feat: x\n\n${"a b ".repeat(18).trim()}`); // exactly 71
+  clean(`feat: x\n\nSee ${"u".repeat(20)} at https://example.com/${"p".repeat(80)}`);
+  clean(`feat: x\n\nReviewed-by: ${"Name ".repeat(20)}`);
+  clean(`feat: x\n\n  ${long}`);
+  clean(`feat: x\n\n\t${long}`);
+  clean(`feat: x\n\n\`\`\`\n${long}\n\`\`\`\n\nshort`);
+  clean(`feat: x\n\n${"x".repeat(100)}`);
+  assert.ok(warns(`feat: x\n\n\`\`\`\ncode\n\`\`\`\n\n${long}`, /columns/));
+});
+
+await test("merge, revert, fixup, squash and amend titles skip the title rules", () => {
+  for (const t of ["Merge branch 'x' into main", 'Revert "feat: x"', "fixup! feat: x", "squash! feat: x", "amend! feat: x"]) {
+    clean(t);
+    assert.ok(warns(`${t}\n\nCo-authored-by: A <a@example.com>`, /attribution/i));
+  }
+});
+
+await test("conventional: false skips the title rules only", () => {
+  clean("Add thing.", { conventional: false });
+  assert.ok(warns("Add thing.\n\nCo-authored-by: A <a@example.com>", /attribution/i, { conventional: false }));
+  assert.ok(warns("Add thing \u{1F680}", /emoji/i, { conventional: false }));
+  assert.ok(warns("Add thing\nbody", /blank line/i, { conventional: false }));
+});
+
+await test("trailing newlines are trimmed first", () => {
+  clean("feat: x\n\n\n");
+});
+
+await test("CRLF and CR line endings count as LF", () => {
+  clean("feat(agents): add guard\r\n\r\nExplain why.\r\n");
+  clean("feat(agents): add guard\r\rExplain why.\r");
+  assert.ok(warns("feat: x\r\n\r\nbody\r\n\r\nCo-authored-by: A <a@example.com>\r\n", /attribution/i));
+  assert.ok(warns("feat: x\r\nbody right away", /blank line/i));
+});
+
+await test("punctuation after the first summary word does not hide it", () => {
+  assert.ok(warns("feat: Add, fix, and test", /capital/i));
+  assert.ok(warns("feat: added.", /past tense/i));
+  assert.ok(warns("feat: added: thing", /past tense/i));
+  clean("feat: fixed-width table");
+  clean("feat: add, fix, and test");
+});
+
+await test("isConventionalHistory: needs 3 non-merge subjects and half to match", () => {
+  assert.equal(isConventionalHistory([]), false);
+  assert.equal(isConventionalHistory(["feat: a", "fix: b"]), false);
+  assert.equal(isConventionalHistory(["feat: a", "fix: b", "docs: c"]), true);
+  assert.equal(isConventionalHistory(["feat: a", "fix: b", "docs: c", "Add", "Fix", "Update"]), true);
+  assert.equal(isConventionalHistory(["feat: a", "fix: b", "Add", "Fix", "Update"]), false);
+  assert.equal(isConventionalHistory(["Merge branch x", "Merge branch y", "feat: a", "fix: b"]), false);
+  assert.equal(isConventionalHistory(["Merge branch x", "feat: a", "fix: b", "docs: c"]), true);
+});
+
+// ------------------------------------------------------------- the block rules
+
+await test("blockReasons: a heredoc with a Co-authored-by line", () => {
+  const cmd = "git commit -F - <<'EOF'\nfeat: x\n\nbody\n\nCo-authored-by: A <a@example.com>\nEOF";
+  assert.ok(blockReasons(cmd).some((r) => /Co-authored-by/i.test(r)));
+  assert.ok(blockReasons(cmd.replace("Co-authored-by", "  co-authored-by")).length > 0);
+});
+
+await test("blockReasons: -m strings with a trailer, attribution or emoji", () => {
+  assert.ok(blockReasons('git commit -m "feat: x" -m "Co-authored-by: A <a@example.com>"').length > 0);
+  assert.ok(blockReasons("git commit -m 'feat: x' -m 'Generated with a tool'").length > 0);
+  assert.ok(blockReasons('git commit -m "feat: x\n\nAssisted-by: a tool"').length > 0);
+  assert.ok(blockReasons('git commit -m "feat: add rocket \u{1F680}"').some((r) => /emoji/i.test(r)));
+});
+
+await test("blockReasons: $'...' strings and an unquoted --message=", () => {
+  assert.ok(blockReasons("git commit -m $'feat: x\\n\\nCo-authored-by: a'").length > 0);
+  assert.ok(blockReasons("git commit -m $'Co-authored-by: a'").length > 0);
+  assert.ok(blockReasons("git commit --message=Co-authored-by:a").length > 0);
+  assert.ok(blockReasons("git commit --message='Generated with a tool'").length > 0);
+  assert.deepEqual(blockReasons("git commit -m $'feat: block Co-authored-by trailers'"), []);
+  assert.deepEqual(blockReasons("git commit --message=feat:block-Co-authored-by-trailers"), []);
+});
+
+await test("blockReasons: prose that names the flag form is not hit", () => {
+  for (const cmd of [
+    'git commit -m "fix(guard): block -m Co-authored-by: in commit-guard"',
+    'git commit -m "fix(guard): block --message=Co-authored-by: in commit-guard"',
+    "git commit -F - <<'EOF'\nfeat(agents): block -m Co-authored-by: in commit-guard\nEOF",
+    "git commit -F - <<'EOF'\nfeat(agents): explain --message=Co-authored-by: handling\nEOF",
+    "git commit -m $'fix: handle -m Co-authored-by: in parser'",
+    'git commit -m "docs: note -m Generated with is blocked"',
+    'rg "git commit -m Co-authored-by:" agents/',
+  ]) assert.deepEqual(blockReasons(cmd), [], cmd);
+});
+
+await test("blockReasons: real trailers are still blocked in every message form", () => {
+  for (const cmd of [
+    'git commit -m "Co-authored-by: a"',
+    "git commit -m 'Co-authored-by: a'",
+    "git commit -m $'Co-authored-by: a'",
+    "git commit -m $'feat: x\\n\\nCo-authored-by: a'",
+    "git commit --message=Co-authored-by:a",
+    'git commit --message="Co-authored-by: a"',
+    'git commit -am "Co-authored-by: a"',
+    'git commit -m "x" -m "Co-authored-by: a"',
+    "git commit -F - <<'EOF'\nfeat: x\n\nCo-authored-by: a\nEOF",
+  ]) assert.ok(blockReasons(cmd).length > 0, cmd);
+});
+
+await test("blockReasons: a $'...\\n' string with a trailer stays blocked, also in a heredoc", () => {
+  // It cannot be told from a real message (it could feed -F <(printf ...)).
+  assert.ok(blockReasons("git commit -F - <<'EOF'\nfeat: test $'feat: x\\nCo-authored-by: a'\nEOF").length > 0);
+});
+
+await test("repoDirOf: a leading cd with && or ;", () => {
+  assert.equal(repoDirOf("cd /r/a && git commit -m x", "/cwd"), "/r/a");
+  assert.equal(repoDirOf("cd /r/a; git commit -m x", "/cwd"), "/r/a");
+  assert.equal(repoDirOf("cd sub ;git commit -m x", "/cwd"), "/cwd/sub");
+  assert.equal(repoDirOf('cd "$R"; git commit -m x', "/cwd"), null);
+});
+
+await test("blockReasons: prose and plain symbols are not hit", () => {
+  assert.deepEqual(blockReasons('git commit -m "feat(agents): block Co-authored-by trailers"'), []);
+  assert.deepEqual(blockReasons('git commit -m "fix: handle 404, #12, * and \u2192 \u2014 \u00A9"'), []);
+  assert.deepEqual(blockReasons('git commit -m "docs: say that generated with tools is fine"'), []);
+});
+
+// ------------------------------------------------------------------- handlers
+
+await test("registers tool_call, tool_result, agent_end and session_shutdown", async () => {
+  const h = await load();
+  for (const ev of ["tool_call", "tool_result", "agent_end", "session_shutdown"]) {
+    assert.equal(typeof h[ev], "function", ev);
+  }
+});
+
+await test("a second load registers nothing, until session_shutdown", async () => {
+  const first = await load();
+  const second = await load({ fresh: false });
+  assert.deepEqual(Object.keys(second), []);
+  await first.session_shutdown();
+  const third = await load({ fresh: false });
+  assert.ok(Object.keys(third).length > 0);
+});
+
+await test("non-bash and non-commit commands return at once and spawn no git", async () => {
+  fs.rmSync(stubLog, { force: true });
+  await withEnv({ PATH: stubBin }, async () => {
+    const h = await load();
+    const call = (e) => h.tool_call({ type: "tool_call", toolCallId: `s${n++}`, ...e }, { cwd: tmp });
+    assert.equal(await call({ toolName: "read", input: { path: "x" } }), undefined);
+    assert.equal(await call({ toolName: "bash", input: { command: "ls -la" } }), undefined);
+    assert.equal(await call({ toolName: "bash", input: { command: "git status | grep commit" } }), undefined);
+    assert.equal(await call({ toolName: "bash", input: { command: "git commit-tree HEAD^{tree}" } }), undefined);
+    assert.equal(await call({ toolName: "bash", input: { command: "git commit-graph write" } }), undefined);
+    assert.equal(await call({ toolName: "bash", input: { command: "echo commit; git status" } }), undefined);
+    assert.equal(await call({ toolName: "bash", input: { command: 42 } }), undefined);
+    assert.equal(await call({ toolName: "bash", input: null }), undefined);
+    assert.equal(await call({ toolName: "bash" }), undefined);
+    assert.equal(await h.tool_result({ toolName: "bash", toolCallId: "never-seen", content: [] }, { cwd: tmp }), undefined);
+  });
+  assert.equal(stubCalls(), "");
+});
+
+await test("a heredoc commit with Co-authored-by is blocked, with a reason", async () => {
+  const h = await load();
+  const command = "git commit -F - <<'EOF'\nfeat: x\n\nCo-authored-by: A <a@example.com>\nEOF";
+  const call = await h.tool_call(
+    { type: "tool_call", toolName: "bash", toolCallId: "b1", input: { command } },
+    { cwd: tmp },
+  );
+  assert.equal(call.block, true);
+  assert.match(call.reason, /Co-authored-by/);
+  assert.match(call.reason, /remove|fix/i);
+});
+
+await test("a clean commit is allowed", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  const { call, result } = await run(h, { command: 'git commit -m "feat: add thing"', cwd: dir, act: commit(dir, "feat: add thing") });
+  assert.equal(call, undefined);
+  assert.equal(result, undefined);
+});
+
+await test("handler errors fail open: no git, bad cwd, odd context", async () => {
+  const h = await load();
+  const command = 'git commit -m "feat: x"';
+  const base = { type: "tool_call", toolName: "bash", toolCallId: "f1", input: { command } };
+  await withEnv({ PATH: emptyBin }, async () => {
+    assert.equal(await h.tool_call(base, { cwd: tmp }), undefined);
+    assert.equal(await h.tool_result({ toolName: "bash", toolCallId: "f1", isError: false, content: [] }, { cwd: tmp }), undefined);
+  });
+  assert.equal(await h.tool_call({ ...base, toolCallId: "f2" }, { cwd: path.join(tmp, "no-such-dir") }), undefined);
+  assert.equal(
+    await h.tool_result({ toolName: "bash", toolCallId: "f2", isError: false, content: [] }, { cwd: path.join(tmp, "no-such-dir") }),
+    undefined,
+  );
+  assert.equal(await h.tool_call({ ...base, toolCallId: "f3" }, undefined), undefined);
+  assert.equal(await h.tool_call({ ...base, toolCallId: "f4" }, null), undefined);
+  assert.equal(await h.tool_result(null, null), undefined);
+  assert.equal(await h.tool_call(null, null), undefined);
+  // A directory that is not a repo.
+  const plain = fs.mkdtempSync(path.join(tmp, "plain-"));
+  const r = await run(h, { command, cwd: plain, act: () => {} });
+  assert.equal(r.result, undefined);
+});
+
+await test("a real commit with a bad title gets a note", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  const { call, result } = await run(h, { command: 'git commit -m "feat: added thing."', cwd: dir, act: commit(dir, "feat: added thing.") });
+  assert.equal(call, undefined);
+  assert.equal(result.content[0].text, "ok");
+  const note = noteOf(result);
+  assert.match(note, /period/i);
+  assert.match(note, /git commit --amend/);
+  assert.match(note, /push/i);
+});
+
+await test("a real commit with a Co-authored-by trailer that got past the block gets a note", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  const msg = "feat: add thing\n\nbody\n\nCo-authored-by: A <a@example.com>";
+  // The command text hides the trailer (a message file), so it is not blocked.
+  const { call, result } = await run(h, { command: "git commit -F msg.txt", cwd: dir, act: commit(dir, msg) });
+  assert.equal(call, undefined);
+  assert.match(noteOf(result), /attribution|Co-authored-by/i);
+});
+
+await test("git commit --dry-run (HEAD unchanged) gets no note", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  const { result } = await run(h, { command: 'git commit --dry-run -m "feat: added thing."', cwd: dir, act: () => {} });
+  assert.equal(result, undefined);
+});
+
+await test("a failed command (isError) gets no note", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  const { result } = await run(h, { command: 'git commit -m "feat: added thing."', cwd: dir, act: commit(dir, "feat: added thing."), isError: true });
+  assert.equal(result, undefined);
+});
+
+await test("a good real commit gets no note", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  const { result } = await run(h, { command: 'git commit -m "feat: add thing"', cwd: dir, act: commit(dir, "feat: add thing") });
+  assert.equal(result, undefined);
+});
+
+await test("history that is not conventional skips the title rules only", async () => {
+  const dir = makeRepo(["Add a", "Fix b", "Update c", "Remove d"]);
+  const h = await load();
+  const first = await run(h, { command: 'git commit -m "Add thing."', cwd: dir, act: commit(dir, "Add thing.") });
+  assert.equal(first.result, undefined);
+  const msg = "Add other thing\n\nCo-authored-by: A <a@example.com>";
+  const second = await run(h, { command: "git commit -F msg.txt", cwd: dir, act: commit(dir, msg) });
+  assert.match(noteOf(second.result), /attribution|Co-authored-by/i);
+  assert.doesNotMatch(noteOf(second.result), /title must look like/i);
+});
+
+await test("merge commits do not count in the history that decides the title rules", async () => {
+  const dir = makeRepo(["feat: a", "fix: b", "docs: c"]);
+  const first = git(dir, "rev-list", "--max-parents=0", "HEAD");
+  // Merge commits whose subject does not start with "Merge ".
+  for (let i = 0; i < 5; i++) {
+    const merged = git(dir, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", first, "-m", `Integrate ${i}`);
+    git(dir, "reset", "-q", "--soft", merged);
+  }
+  const h = await load();
+  const { result } = await run(h, { command: 'git commit -m "feat: added thing."', cwd: dir, act: commit(dir, "feat: added thing.") });
+  assert.match(noteOf(result), /period/i);
+});
+
+await test("a root commit has no history: the title rules stay off", async () => {
+  const dir = makeRepo([]);
+  const h = await load();
+  const { result } = await run(h, { command: 'git commit -m "Added thing."', cwd: dir, act: commit(dir, "Added thing.") });
+  assert.equal(result, undefined);
+});
+
+await test("the first commit of an unborn branch skips the title rules", async () => {
+  const dir = makeRepo([]);
+  const h = await load();
+  const ok = await run(h, { command: 'git commit -m "Initial import."', cwd: dir, act: commit(dir, "Initial import.") });
+  assert.equal(ok.result, undefined);
+  const dir2 = makeRepo([]);
+  const bad = await run(h, { command: "git commit -F msg.txt", cwd: dir2, act: commit(dir2, "Initial\nno blank line") });
+  assert.match(noteOf(bad.result), /blank line/i);
+});
+
+await test("the repo dir follows a leading cd and git -C", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  const viaCd = await run(h, { command: `cd ${dir} && git commit -m "feat: added thing."`, cwd: tmp, act: commit(dir, "feat: added thing.") });
+  assert.match(noteOf(viaCd.result), /period/i);
+  const viaSemi = await run(h, { command: `cd ${dir}; git commit -m "feat: added thing."`, cwd: tmp, act: commit(dir, "feat: added thing.") });
+  assert.match(noteOf(viaSemi.result), /period/i);
+  const viaC = await run(h, { command: `git -C "${dir}" commit -m "feat: added thing."`, cwd: tmp, act: commit(dir, "feat: added thing.") });
+  assert.match(noteOf(viaC.result), /period/i);
+  const rel = await run(h, { command: `git -C ${path.basename(dir)} commit -m "feat: added thing."`, cwd: path.dirname(dir), act: commit(dir, "feat: added thing.") });
+  assert.match(noteOf(rel.result), /period/i);
+  // A dir that is not a literal cannot be resolved: no check, no error.
+  const unknown = await run(h, { command: 'cd "$REPO" && git commit -m "feat: added thing."', cwd: tmp, act: commit(dir, "feat: added thing.") });
+  assert.equal(unknown.result, undefined);
+});
+
+await test("agent_end and session_shutdown forget the commits that wait", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  for (const ev of ["agent_end", "session_shutdown"]) {
+    const id = `forget-${ev}`;
+    await h.tool_call({ type: "tool_call", toolName: "bash", toolCallId: id, input: { command: 'git commit -m "feat: added thing."' } }, { cwd: dir });
+    await h[ev]({ type: ev });
+    commit(dir, "feat: added thing.")();
+    const result = await h.tool_result({ toolName: "bash", toolCallId: id, isError: false, content: [{ type: "text", text: "ok" }] }, { cwd: dir });
+    assert.equal(result, undefined, ev);
+    if (ev === "session_shutdown") Object.assign(h, await load());
+  }
+});
+
+await test("the table of commits that wait is bounded", async () => {
+  const dir = makeRepo(conventional);
+  const h = await load();
+  const command = 'git commit -m "feat: added thing."';
+  const ids = Array.from({ length: MAX_PENDING + 1 }, (_, i) => `many-${i}`);
+  for (const id of ids) {
+    await h.tool_call({ type: "tool_call", toolName: "bash", toolCallId: id, input: { command } }, { cwd: dir });
+  }
+  commit(dir, "feat: added thing.")();
+  const ev = (id) => ({ toolName: "bash", toolCallId: id, isError: false, content: [{ type: "text", text: "ok" }] });
+  assert.equal(await h.tool_result(ev(ids[0]), { cwd: dir }), undefined, "the oldest was dropped");
+  assert.match(noteOf(await h.tool_result(ev(ids.at(-1)), { cwd: dir })), /period/i);
+});
+
+if (failed) {
+  console.log(`${failed} commit-guard test(s) failed`);
+  process.exit(1);
+}
+console.log("All commit-guard tests passed");

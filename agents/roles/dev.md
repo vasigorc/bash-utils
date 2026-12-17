@@ -82,7 +82,5 @@ Add these parts to the base report:
   assertion.
 - **GREEN evidence:** the command and the passing output.
 - **Checks:** each check command and its result.
-- **Suggested commit message:** use the convention in `AGENTS.md`. If it has
-  none, use the convention of the recent `git log`. If there is no clear
-  convention, use Conventional Commits: `type(scope): summary`, for example
-  `feat(slug): add slugify`.
+- **Suggested commit message:** follow the commit message rules in your system
+  prompt.

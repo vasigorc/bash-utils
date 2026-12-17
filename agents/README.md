@@ -55,8 +55,9 @@ assignment > client default. This also applies to `-r` member selection;
 selecting a team does not suppress `HW_MODEL`.
 
 The first-class orchestrator uses normal user Pi configuration and tools,
-`ORCHESTRATOR.md`, `STYLE.md`, and `orch-wake.ts`, not worker isolation or
-reply rules. `--pane ID` reuses a shell pane. Named-team `hw`/`ht` use this
+`ORCHESTRATOR.md`, `STYLE.md`, `COMMITS.md`, `orch-wake.ts`, and (with Pi)
+`commit-guard.ts`, not worker isolation or reply rules. `--pane ID` reuses a
+shell pane. Named-team `hw`/`ht` use this
 launch path. Claude remains supported with `-o claude`; team model values
 must be plain `anthropic/claude-*` identifiers with no thinking suffix.
 Other providers fail before layout creation. Direct `--client claude` is
@@ -84,6 +85,7 @@ herdr.
 |---|---|
 | `shared/ORCHESTRATOR.md` | Orchestrator prompt: default delegation to role agents, direct-work bounds, and ASD-STE100 reporting |
 | `shared/STYLE.md` | ASD-STE100 writing rules for the orchestrator only |
+| `shared/COMMITS.md` | Commit message rules (no `Co-authored-by:`, no AI attribution, no emoji, title and body form). Every role agent and the orchestrator get it, right after `_base.md` for a role agent and after `STYLE.md` for the orchestrator |
 | `skills/orchestrate/SKILL.md` | Orchestrator rules and commands (Pi and Claude Code) |
 | `roles/_base.md` | Rules that every role agent gets |
 | `roles/_task.md`, `roles/_chat.md` | Added by mode: `_task.md` (orchestrator and `STATUS:` report) by default, `_chat.md` (a person, no report) with `--chat` |
@@ -91,9 +93,10 @@ herdr.
 | `roles/config.example.json` | Example machine config: preset models, extensions, extra tools |
 | `bin/agent-role` | Starts, stops and restarts role agents in herdr panes, changes their models, gives them tasks on stdin, and takes snapshots of the work tree |
 | `pi/extensions/role-reply.ts`, `pi/extensions/orch-wake.ts` | Async replies: the role agent writes a reply file when a task ends, and the Pi orchestrator wakes up (see the herdr guide). `install.sh` links `orch-wake.ts` into `~/.pi/agent/extensions` |
+| `pi/extensions/commit-guard.ts` | Pi extension that checks the commit message rules. It blocks a `git commit` command whose text has a `Co-authored-by:` or AI attribution line or an emoji. After a real new commit it warns about the title and body form. It fails open. `agent-role` and plain `hw`/`ht` load it for every Pi agent. `install.sh` copies it with the other extensions but does not link it |
 | `install.sh` | Links the tools into your home directory |
 | `test/scratch-repo.sh` | Makes a tiny repo to test the setup |
-| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi |
+| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh`, `test/commit-guard-launch.sh`, `test/commit-guard.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi, and unit tests of the extensions with a fake Pi API |
 | `test/install-links.sh` | Test of the links that `install.sh` makes, in a temporary home |
 | `pi/settings.json` | Portable Pi settings (see `pi/README.md`) |
 
@@ -118,8 +121,8 @@ agent-role pm --here --chat --focus --session pm-20260101
 
 The foreground client gets the same role, team, preset, session, cwd and
 prompt as a split launch. An orchestrator keeps normal user Pi context,
-`STYLE.md` and `orch-wake.ts`. Workers keep their isolated Pi agent dir and
-their reply rules. Pi and Claude Code are both supported for the
+`STYLE.md`, `COMMITS.md`, `orch-wake.ts` and `commit-guard.ts`. Workers keep
+their isolated Pi agent dir, their reply rules and the commit rules. Pi and Claude Code are both supported for the
 orchestrator.
 
 `--here` needs a terminal on stdin and stdout, and the pane must not host an
@@ -330,13 +333,13 @@ runs `pi --session <path>` in a new shell. That shell has no
 `PI_CODING_AGENT_DIR`, so a resumed role agent uses `~/.pi/agent` and loads
 all your packages, a command guard too. It also does not get what
 `agent-role` gives at start: the role prompt, the `--tools` list, the reply
-extension and the config extensions. Its session file stays in the role
+extension, `commit-guard.ts` and the config extensions. Its session file stays in the role
 agent dir, so it still looks like the same role agent.
 
 So after a herdr restart, restart each role agent with
 `agent-role --restart <name>`. It stops the resumed agent, keeps its session,
 and starts it again with the role agent dir, the prompt and the tools, and
-attaches `role-reply.ts` again. `agent-role <role>` is not the same: it
+attaches `role-reply.ts` and `commit-guard.ts` again. `agent-role <role>` is not the same: it
 starts a new worker with a fresh session (and refuses while an agent of that
 name still exists, so stop the resumed one first with `agent-role --stop`).
 
@@ -353,8 +356,8 @@ same tab and the same state root) then wakes on async replies after a herdr
 restart and after `pi -r`, without `hw`, `ht` or `agent-role orchestrator`:
 the extension starts again with the session and reads the replies that came
 in the meantime. It does not bring back the orchestrator system prompt
-(`ORCHESTRATOR.md` and `STYLE.md`) that `--append-system-prompt` gave at
-start. To get the prompt too, start the orchestrator again with
+(`ORCHESTRATOR.md`, `STYLE.md` and `COMMITS.md`) that
+`--append-system-prompt` gave at start. To get the prompt too, start the orchestrator again with
 `agent-role orchestrator --session <id>`.
 
 Each task records the Pi session that gave it, so only that session wakes (a
@@ -453,6 +456,12 @@ Only the orchestrator gets `ORCHESTRATOR.md` and `STYLE.md`. `hw` and `ht`
 start it with `--append-system-prompt` (Pi) or `--append-system-prompt-file`
 (Claude Code). Role agents and Pi sessions outside `hw` and `ht` do not get
 them.
+
+`COMMITS.md` (the commit message rules) goes to every agent that `agent-role`
+or plain `hw`/`ht` starts. The orchestrator gets it after `STYLE.md`. A role
+agent gets it right after `_base.md`, and `_chat.md` stays last. If the file
+is missing, a note goes to stderr and the start goes on. Pi agents also load
+`pi/extensions/commit-guard.ts`; Claude Code has no such extension.
 
 ## Notes
 
