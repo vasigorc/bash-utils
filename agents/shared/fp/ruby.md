@@ -28,6 +28,8 @@ general idiom.
 - Use `map`, `select`, `reduce`, and `each_with_object` over mutation.
 - MRI has no tail-call optimization. The option is off by default. Do not
   turn it on. Bound the depth, or use a loop.
+- For deep mutual recursion, use a loop over a tagged state value. Match it
+  with `case`/`in`, which raises when no pattern fits (see Matching).
 
 ## Effects (time, randomness, environment)
 - Pass the time, a `Random` object, and `ENV` values as arguments.

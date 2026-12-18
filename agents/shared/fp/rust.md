@@ -31,6 +31,12 @@ general idiom.
 - If `tailcall` is a dependency, `#[tailcall]` with `tailcall::call!` is
   stack-safe, also for mutual recursion. Limits on stable Rust: no `?` in
   the function, no trait methods, no `async fn`, no `const fn`.
+- For deep non-tail recursion (a tree walk, a branching search), keep the
+  work stack in a struct that implements `Iterator`. Callers can then use
+  `max_by`, `filter`, and `take`.
+- For mutual recursion without `tailcall`, use an enum step, `Done(T)` or
+  `More(state)`, and drive it with a loop. Do not use `Box<dyn FnOnce>`
+  steps: each step allocates.
 
 ## Effects (time, randomness, environment)
 - Pass the clock value, a random source, and config as arguments.

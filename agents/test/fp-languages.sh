@@ -44,6 +44,41 @@ check 'go.md gates slices and iter' bash -c 'grep -q "1\.21" "$1" && grep -q "1\
 check 'java.md gates record, sealed and switch patterns' \
   bash -c 'grep -q "record.*16" "$1" && grep -q "sealed.*17" "$1" && grep -q "21" "$1"' _ "$fp/java.md"
 
+# Stack-safe patterns: deep non-tail recursion and deep mutual recursion. The
+# text is joined first, so a line wrap does not hide a phrase.
+flat() { tr '\n' ' ' <"$1" | tr -s ' '; }
+has() { flat "$1" | grep -q -- "$2"; }
+check 'dev.md names the explicit work stack for deep non-tail recursion' \
+  has "$roles/dev.md" 'explicit work stack'
+check 'dev.md names a loop over a tagged state value for mutual recursion' \
+  has "$roles/dev.md" 'loop over a tagged state value'
+check 'dev.md names TailCalls' has "$roles/dev.md" 'scala.util.control.TailCalls'
+check 'dev.md names Clojure trampoline' has "$roles/dev.md" 'Clojure `trampoline`'
+check 'dev.md names DeepRecursiveFunction' has "$roles/dev.md" 'DeepRecursiveFunction'
+check 'dev.md gates DeepRecursiveFunction' has "$roles/dev.md" 'DeepRecursiveFunction.* 1\.7'
+check 'dev.md says the checked forms cover self-recursion only' \
+  has "$roles/dev.md" 'cover only self-recursion'
+check 'dev.md keeps a plain loop first for self tail recursion' \
+  has "$roles/dev.md" 'plain loop'
+check 'dev.md offers no trampoline for self tail recursion' \
+  has "$roles/dev.md" 'not use a trampoline for self tail'
+
+check 'rust.md keeps the work stack in an Iterator' has "$fp/rust.md" 'implements `Iterator`'
+check 'rust.md names the callers of that Iterator' has "$fp/rust.md" 'max_by'
+check 'rust.md has a Done/More step enum for mutual recursion' \
+  has "$fp/rust.md" 'Done(T).*More'
+check 'rust.md warns about Box<dyn FnOnce> steps' has "$fp/rust.md" 'Box<dyn FnOnce>'
+check 'rust.md keeps the tailcall lines' has "$fp/rust.md" '#\[tailcall\]'
+# The match form must come after the phrase: the words "type switch",
+# "sealed type" and "case/in" are in other sections of these files too.
+for pair in 'typescript:switch. on the .kind. field' 'go:type switch.*see Matching' \
+  'java:sealed type.*see Matching' 'ruby:.case./.in..*see Matching'; do
+  l=${pair%%:*}
+  check "$l.md names mutual recursion" has "$fp/$l.md" 'mutual recursion'
+  check "$l.md has the match form after the loop over a tagged state value" \
+    has "$fp/$l.md" "loop over a tagged state value.*${pair#*:}"
+done
+
 # Neutral rules: dev.md and reviewer.md carry the pointer line. The other
 # roles do not.
 for r in dev reviewer; do

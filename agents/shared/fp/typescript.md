@@ -34,6 +34,8 @@ general idiom. Rules marked (types) need TypeScript.
 ## Iteration and recursion
 - Use `map`, `filter`, `flatMap`, and `reduce`.
 - Node and V8 have no tail-call optimization. Bound the depth, or loop.
+- For deep mutual recursion, use a loop over a tagged state value. Match it
+  with a `switch` on the `kind` field, exhaustively.
 
 ## Effects (time, randomness, environment)
 - Pass `Date.now()`, `new Date()`, `Math.random()`, `crypto.randomUUID()`,

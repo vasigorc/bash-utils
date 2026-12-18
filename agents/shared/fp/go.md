@@ -33,6 +33,9 @@ general idiom.
   version of the module allows it.
 - Do not write generic Map or Filter helpers unless the code base has them.
 - Go has no tail-call optimization. Bound the depth, or use a loop.
+- For deep mutual recursion, use a loop over a tagged state value. Match it
+  with a type switch. Its `default` returns an error, or panics for a bug
+  (see Matching).
 
 ## Effects (time, randomness, environment)
 - Put `context.Context` first.

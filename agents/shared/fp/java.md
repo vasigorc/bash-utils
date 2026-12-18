@@ -32,6 +32,8 @@ general idiom. Check the Java version of the project first.
 ## Iteration and recursion
 - Use streams instead of loops that change state.
 - The JVM has no tail-call optimization. Bound the depth, or use a loop.
+- For deep mutual recursion, use a loop over a tagged state value. Make it a
+  sealed type and match it with an exhaustive `switch` (see Matching).
 
 ## Effects (time, randomness, environment)
 - Inject a `java.time.Clock`, a random source (`RandomGenerator` on 17+,

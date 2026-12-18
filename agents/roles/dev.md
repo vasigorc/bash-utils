@@ -64,13 +64,23 @@ read the language file in `{{FP_DIR}}`.
 - Where the language idiom supports them (see the language file), prefer
   collection combinators (map, filter, fold) to loops and recursion. Use
   recursion for recursive data and divide-and-conquer, with bounded depth:
-  by an invariant (such as a balanced tree) or by an explicit limit. Most
-  languages have no guaranteed tail-call optimization: Ruby, TypeScript and
-  JavaScript, Go, Java, and stable Rust have none. Where the language
+  by an invariant (such as a balanced tree) or by an explicit limit. A local
+  mutable variable inside a pure function is acceptable.
+- Most languages have no guaranteed tail-call optimization: Ruby, TypeScript
+  and JavaScript, Go, Java, and stable Rust have none. Where the language
   guarantees it or the compiler checks it (Scala `@tailrec`, Kotlin
   `tailrec`, Clojure `recur`, Elixir and Erlang, OCaml `[@tailcall]`, F#),
-  write tail recursion in the checked form. A local mutable variable inside
-  a pure function is acceptable.
+  write tail recursion in the checked form. Where there is no checked form,
+  a plain loop is the first choice for self tail recursion. Do not use a
+  trampoline for self tail recursion. `@tailrec`, `tailrec`, and `recur`
+  cover only self-recursion.
+- For deep non-tail recursion (a tree walk, or a search that branches), keep
+  an explicit work stack on the heap and loop over it.
+- For deep mutual recursion, use a loop over a tagged state value (a
+  trampoline without closures). Where the standard library has a form, use
+  it: Scala `scala.util.control.TailCalls`, Clojure `trampoline`, Kotlin
+  `DeepRecursiveFunction` (stable since 1.7; `callRecursive` can call
+  another `DeepRecursiveFunction`).
 - Return expected failures as values. Before you throw or raise an expected
   failure, look for a result type or result union in the code base. If one
   exists, return it. Do not catch a failure only to throw a different one
