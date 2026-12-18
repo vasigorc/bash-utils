@@ -50,8 +50,9 @@ guard_flag() { grep -Eq -- '-e [^ ]*/commit-guard\.ts' <<<"$1"; }
 ar=$root/agents/bin/agent-role
 check 'COMMITS.md exists' test -s "$root/agents/shared/COMMITS.md"
 
-task=$(prompt_of dev)
-chat=$(prompt_of dev --chat)
+# One prompt file for each agent name: give each mode its own name.
+task=$(prompt_of dev --name cg-task)
+chat=$(prompt_of dev --chat --name cg-chat)
 orch=$(prompt_of orchestrator)
 
 # Task prompt: base rules, commit rules, orchestrator framing, role body.

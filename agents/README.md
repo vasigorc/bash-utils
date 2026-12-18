@@ -97,7 +97,7 @@ herdr.
 | `pi/extensions/commit-guard.ts` | Pi extension that checks the commit message rules. It blocks a `git commit` command whose text has a `Co-authored-by:` or AI attribution line or an emoji. After a real new commit it warns about the title and body form. It fails open. `agent-role` and plain `hw`/`ht` load it for every Pi agent. `install.sh` copies it with the other extensions but does not link it |
 | `install.sh` | Links the tools into your home directory |
 | `test/scratch-repo.sh` | Makes a tiny repo to test the setup |
-| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh`, `test/commit-guard-launch.sh`, `test/commit-guard.sh`, `test/fp-launch.sh`, `test/fp-languages.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi, and unit tests of the extensions with a fake Pi API |
+| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh`, `test/commit-guard-launch.sh`, `test/commit-guard.sh`, `test/fp-launch.sh`, `test/fp-languages.sh`, `test/prompt-files.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi, and unit tests of the extensions with a fake Pi API |
 | `test/install-links.sh` | Test of the links that `install.sh` makes, in a temporary home |
 | `pi/settings.json` | Portable Pi settings (see `pi/README.md`) |
 
@@ -463,6 +463,17 @@ or plain `hw`/`ht` starts. The orchestrator gets it after `STYLE.md`. A role
 agent gets it right after `_base.md`, and `_chat.md` stays last. If the file
 is missing, a note goes to stderr and the start goes on. Pi agents also load
 `pi/extensions/commit-guard.ts`; Claude Code has no such extension.
+
+`agent-role` writes the prompt of each agent to
+`$XDG_CACHE_HOME/agent-roles/prompts/<name>.md` (default `~/.cache`), named
+after the agent. Two agents never share a prompt file, also when they run one
+role from two `agent-role` trees or two roles dirs. A real launch writes the
+file only after all its checks have passed, so a refused launch (for example
+a name that is in use) never changes the file of a running agent. `--dry-run`
+writes `<name>.dry-run.md` instead, and `--validate` writes no file. Older
+files named after a role (`dev.md`, `dev.chat.md`, `orchestrator.md`) in the
+cache dir are not used any more. The plain `hw`/`ht` orchestrator still
+writes `$XDG_CACHE_HOME/agent-roles/orchestrator.md`, outside `prompts/`.
 
 The language files in `shared/fp/` are not in any prompt. `dev.md` and
 `reviewer.md` have a pointer line with the token `{{FP_DIR}}`. When

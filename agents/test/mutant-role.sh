@@ -75,11 +75,11 @@ for mode in task chat; do
     check "$mode gets exact mutant tools" grep -q -- '--tools read,write,grep,find,ls,bash' "$HERDR_LOG"
     if [[ $mode == task ]]; then
       check 'task has reply extension' grep -q 'role-reply.ts' "$HERDR_LOG"
-      prompt="$tmp/cache/agent-roles/mutant.md"
+      prompt="$tmp/cache/agent-roles/prompts/wt-t2-mutant.md"
       check 'task has STATUS contract' grep -q 'STATUS:' "$prompt"
     else
       check 'chat has no task reply extension' bash -c '! grep -q role-reply.ts "$1"' _ "$HERDR_LOG"
-      prompt="$tmp/cache/agent-roles/mutant.chat.md"
+      prompt="$tmp/cache/agent-roles/prompts/wt-t2-mutant.md"
       check 'chat gets chat rules' grep -q 'You talk directly with a person' "$prompt"
     fi
     check "$mode includes mutant role" grep -q 'You are mutant.' "$prompt"

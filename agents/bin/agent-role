@@ -1066,7 +1066,10 @@ restart() { # name [start option...]
   local -a opts=()
   opts+=(--saved-team "$team")
   [[ -z $preset ]] || opts+=(--preset "$preset")
-  "${BASH_SOURCE[0]}" "$role" "${opts[@]}" --force --validate --client "$(jq -r '.client // "pi"' <<<"$saved")" \
+  # The preflight is for this agent: its name and its mode.
+  "${BASH_SOURCE[0]}" "$role" --name "$name" \
+    $(jq -r 'if .chat then "--chat" else empty end' <<<"$saved") \
+    "${opts[@]}" --force --validate --client "$(jq -r '.client // "pi"' <<<"$saved")" \
     --cwd "$(jq -r .cwd <<<"$saved")" >/dev/null
   stop_agent "$name" >/dev/null
   exec "${BASH_SOURCE[0]}" "$role" --name "$name" --pane "$(jq -r .where <<<"$saved")" \
@@ -1206,36 +1209,60 @@ safe_component "$prefix" || die "the tab id gives a bad prefix: $prefix"
 # the orchestrator rules (_task.md), then the role. Chat mode: base rules, the
 # commit message rules, the role, then the chat rules (_chat.md) last, so they
 # override the Reply section of the role. The orchestrator gets the commit rules
-# after the writing style. The chat file has its own name: a chat and a task
-# agent of one role can run together. The writing style applies only to the
-# orchestrator (see hw), so it is not in role prompts.
+# after the writing style. The file is named after the agent
+# ($cache/prompts/NAME.md; NAME is checked above, so it is safe in a file
+# name). Two agents never share a prompt file, also when they run one role from
+# two agent-role trees or two roles dirs: a later launch cannot change the
+# prompt that an earlier Pi has not read yet. An agent name is in use by one
+# agent at a time, so a chat and a task agent of one role have different
+# files. A restart or a --here resume of a name builds its file again.
+#
+# A real launch writes the file only after every check has passed (write_prompt
+# below), so a refused launch never changes the file of a live agent. --dry-run
+# writes NAME.dry-run.md (a name has no dot, so a real launch never uses that
+# path). --validate builds the text and writes no file. The prompts/ dir keeps
+# these files apart from the plain hw/ht orchestrator file in $cache.
+#
+# The writing style applies only to the orchestrator (see hw), so it is not in
+# role prompts.
+prompt=$cache/prompts/$name.md
+((!dry)) || prompt=$cache/prompts/$name.dry-run.md
 commits_file=$here/../shared/COMMITS.md
 [[ -f $commits_file ]] ||
   echo "agent-role: note: $commits_file is missing, so $name gets no commit message rules." >&2
 # The commit rules and a blank line. Nothing when the file is missing.
 commit_rules() { [[ ! -f $commits_file ]] || { cat "$commits_file"; echo; }; }
-mkdir -p "$cache"
-if [[ $role == orchestrator ]]; then
-  prompt=$cache/orchestrator.md
-  { cat "$here/../shared/ORCHESTRATOR.md"; echo; cat "$here/../shared/STYLE.md"; echo; commit_rules; } >"$prompt"
-elif ((chat)); then
-  [[ -f $roles_dir/_chat.md ]] || die "no chat rules: $roles_dir/_chat.md"
-  prompt=$cache/$role.chat.md
-  {
+# The text of the prompt, on stdout.
+prompt_text() {
+  if [[ $role == orchestrator ]]; then
+    cat "$here/../shared/ORCHESTRATOR.md"; echo; cat "$here/../shared/STYLE.md"; echo; commit_rules
+  elif ((chat)); then
     [[ -f $roles_dir/_base.md ]] && { cat "$roles_dir/_base.md"; echo; }
     commit_rules
     role_body
     echo
     cat "$roles_dir/_chat.md"
-  } >"$prompt"
-else
-  prompt=$cache/$role.md
-  {
+  else
     [[ -f $roles_dir/_base.md ]] && { cat "$roles_dir/_base.md"; echo; }
     commit_rules
     [[ -f $roles_dir/_task.md ]] && { cat "$roles_dir/_task.md"; echo; }
     role_body
-  } >"$prompt"
+  fi
+}
+# Write the prompt file: a temp file in the same dir, then a rename, so a reader
+# sees all of it or none of it.
+write_prompt() {
+  local tmp_file=$prompt.$$.tmp
+  mkdir -p "$cache/prompts"
+  prompt_text >"$tmp_file"
+  mv "$tmp_file" "$prompt"
+}
+[[ $role == orchestrator ]] || ((!chat)) || [[ -f $roles_dir/_chat.md ]] ||
+  die "no chat rules: $roles_dir/_chat.md"
+if ((validate)); then
+  prompt_text >/dev/null
+elif ((dry)); then
+  write_prompt
 fi
 
 # No -ne here: some Pi installs refuse it. The role agent dir does the same
@@ -1486,6 +1513,7 @@ if ((in_pane)); then
   echo "agent-role: note: --here starts $client in this pane. The JSON above" \
     "does not prove readiness." >&2
   here_helper "$meta_tmp" </dev/null >/dev/null 2>&1 &
+  write_prompt
   cd "$cwd"
   exec env "${pane_env[@]}" "$client" "${args[@]}"
 fi
@@ -1494,6 +1522,8 @@ if [[ -n $team ]]; then
   launch_guard_file=$(launch_guard_dir "$tab")/$$.json
   bind_team
 fi
+# Every check has passed: now the prompt file of this agent.
+write_prompt
 
 # A new pane gets the role agent dir in its environment.
 split() { # pane direction [ratio]

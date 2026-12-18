@@ -69,11 +69,14 @@ check() { local d=$1; shift; if "$@"; then pass "$d"; else fail "$d"; fi; }
 # The prompt file that a dry run gives to Pi.
 prompt_of() { "$ar" "$@" --dry-run | sed -n 's/.*--append-system-prompt \([^ ]*\).*/\1/p'; }
 
-chat_prompt=$(prompt_of pm --chat)
-task_prompt=$(prompt_of pm)
+# The prompt file is named after the agent, so a chat and a task agent of one
+# role have their own names.
+chat_prompt=$(prompt_of pm --chat --name pm-chat)
+task_prompt=$(prompt_of pm --name pm-task)
 
-check 'chat prompt is its own file' test "$chat_prompt" = "$XDG_CACHE_HOME/agent-roles/pm.chat.md"
-check 'task prompt keeps its file' test "$task_prompt" = "$XDG_CACHE_HOME/agent-roles/pm.md"
+# A dry run writes NAME.dry-run.md: a real launch never uses that path.
+check 'chat prompt is its own file' test "$chat_prompt" = "$XDG_CACHE_HOME/agent-roles/prompts/pm-chat.dry-run.md"
+check 'task prompt has its own file' test "$task_prompt" = "$XDG_CACHE_HOME/agent-roles/prompts/pm-task.dry-run.md"
 check 'chat prompt has no STATUS line rule' bash -c "! grep -q 'STATUS: done' '$chat_prompt'"
 check 'chat prompt has no orchestrator framing' \
   bash -c "! grep -q 'orchestrator started you' '$chat_prompt'"
@@ -91,7 +94,9 @@ check 'both prompt files exist together' test -f "$chat_prompt" -a -f "$task_pro
 # Start in chat mode with focus, then without focus.
 : >"$HERDR_LOG"
 "$ar" dev --chat --focus >/dev/null
-check 'chat start uses the chat prompt' grep -q 'dev.chat.md' "$HERDR_LOG"
+dev_prompt=$XDG_CACHE_HOME/agent-roles/prompts/wt-t2-dev.md
+check 'chat start uses the prompt file of the agent' grep -q -- "--append-system-prompt $dev_prompt" "$HERDR_LOG"
+check 'chat start gives the chat prompt' grep -q 'There is no orchestrator' "$dev_prompt"
 check '--focus focuses the new agent' grep -qx 'focus wt-t2-dev' "$HERDR_LOG"
 st=$AGENT_ROLES_PI_DIR/role-agents/wt-t2-dev.json
 check 'state file keeps chat mode' jq -e '.chat == true' "$st" >/dev/null
@@ -99,7 +104,8 @@ check 'state file keeps chat mode' jq -e '.chat == true' "$st" >/dev/null
 # A restart keeps chat mode.
 : >"$HERDR_LOG"
 "$ar" --restart wt-t2-dev >/dev/null
-check 'restart keeps the chat prompt' grep -q 'dev.chat.md' "$HERDR_LOG"
+check 'restart uses the prompt file of the agent' grep -q -- "--append-system-prompt $dev_prompt" "$HERDR_LOG"
+check 'restart keeps the chat prompt' grep -q 'There is no orchestrator' "$dev_prompt"
 check 'restart does not focus' bash -c "! grep -q '^focus' '$HERDR_LOG'"
 check 'state file still has chat mode' jq -e '.chat == true' "$st" >/dev/null
 "$ar" --stop wt-t2-dev >/dev/null
@@ -107,7 +113,8 @@ check 'state file still has chat mode' jq -e '.chat == true' "$st" >/dev/null
 # Task mode: no focus by default, and the state file says so.
 : >"$HERDR_LOG"
 "$ar" dev >/dev/null
-check 'task start uses the task prompt' bash -c "grep -q 'dev.md' '$HERDR_LOG' && ! grep -q 'dev.chat.md' '$HERDR_LOG'"
+check 'task start uses the prompt file of the agent' grep -q -- "--append-system-prompt $dev_prompt" "$HERDR_LOG"
+check 'task start gives the task prompt' bash -c "grep -q 'STATUS: done' '$dev_prompt' && ! grep -q 'There is no orchestrator' '$dev_prompt'"
 check 'task start does not focus' bash -c "! grep -q '^focus' '$HERDR_LOG'"
 check 'state file has task mode' jq -e '.chat == false' "$st" >/dev/null
 
