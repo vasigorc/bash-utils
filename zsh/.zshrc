@@ -70,3 +70,6 @@ fi
 alias af='alias | fzf | cut -d= -f1 | $CLIPBOARD_CMD'
 # search through history and copy the entry to the clipboard
 alias hf='history | fzf | sed "s/^[ ]*[0-9]*[ ]*//" | $CLIPBOARD_CMD'
+
+# Raise Pi max-token-compaction ceiling (default 140k) for 1M-context models.
+export PI_MAX_COMPACTION_TOKENS=250000
