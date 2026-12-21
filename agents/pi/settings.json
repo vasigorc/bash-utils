@@ -8,8 +8,6 @@
       "extensions": ["-extensions/bash-guard/index.ts"]
     },
     "https://github.com/soleone/pi-tasks",
-    "https://github.com/ghoseb/pi-irc-messenger",
-    "npm:pi-messenger",
     "https://github.com/davebcn87/pi-autoresearch"
   ],
   "defaultProvider": "deepseek",
