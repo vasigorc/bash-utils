@@ -23,9 +23,10 @@
 # The script finds the repo from its own location, so the repo can live
 # anywhere and have any name. You can run it more than one time. It replaces
 # only its own links, and it backs up a real file or a foreign link that is
-# in the way. It also links pi/extensions/orch-wake.ts into ~/.pi/agent/extensions,
-# so your own Pi wakes on async replies (the extension stays off in role agents).
-# It does not change that link when ~/.pi/agent does not exist.
+# in the way. It also links pi/extensions/orch-wake.ts and
+# pi/extensions/handoff.ts into ~/.pi/agent/extensions, so your own Pi wakes on
+# async replies and gets /handoff (both extensions stay off in role agents).
+# It does not change those links when ~/.pi/agent does not exist.
 #
 # It never changes ~/.zshrc. If oh-my-zsh is installed, it links herdr.zsh into
 # $ZSH_CUSTOM, which oh-my-zsh loads. If not, it prints the line to add.
@@ -76,6 +77,7 @@ links=(
   "agents/skills/orchestrate|$HOME/.pi/agent/skills/orchestrate|$HOME/.pi/agent"
   "agents/skills/orchestrate|$HOME/.claude/skills/orchestrate|$HOME/.claude"
   "agents/pi/extensions/orch-wake.ts|$HOME/.pi/agent/extensions/orch-wake.ts|$HOME/.pi/agent"
+  "agents/pi/extensions/handoff.ts|$HOME/.pi/agent/extensions/handoff.ts|$HOME/.pi/agent"
   "terminals/herdr/herdr.zsh|$zsh_custom/herdr.zsh|$zsh_custom"
 )
 

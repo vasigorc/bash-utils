@@ -94,10 +94,11 @@ herdr.
 | `roles/config.example.json` | Example machine config: preset models, extensions, extra tools |
 | `bin/agent-role` | Starts, stops and restarts role agents in herdr panes, changes their models, gives them tasks on stdin, and takes snapshots of the work tree |
 | `pi/extensions/role-reply.ts`, `pi/extensions/orch-wake.ts` | Async replies: the role agent writes a reply file when a task ends, and the Pi orchestrator wakes up (see the herdr guide). `install.sh` links `orch-wake.ts` into `~/.pi/agent/extensions` |
+| `pi/extensions/handoff.ts` | Interactive Pi extension that adds `/handoff [goal]` to transfer context into a fresh session, tracks compaction count in the footer, and warns on repeated compactions or stale cold resumes. It stays off in role agents and registers no LLM tools. `install.sh` links it into `~/.pi/agent/extensions` |
 | `pi/extensions/commit-guard.ts` | Pi extension that checks the commit message rules. It blocks a `git commit` command whose text has a `Co-authored-by:` or AI attribution line or an emoji. After a real new commit it warns about the title and body form. It fails open. `agent-role` and plain `hw`/`ht` load it for every Pi agent. `install.sh` copies it with the other extensions but does not link it |
 | `install.sh` | Links the tools into your home directory |
 | `test/scratch-repo.sh` | Makes a tiny repo to test the setup |
-| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh`, `test/commit-guard-launch.sh`, `test/commit-guard.sh`, `test/fp-launch.sh`, `test/fp-languages.sh`, `test/prompt-files.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi, and unit tests of the extensions with a fake Pi API |
+| `test/*-labels.sh`, `test/presets-and-models.sh`, `test/chat-mode.sh`, `test/pane-placement.sh`, `test/current-pane.sh`, `test/solo-role.sh`, `test/async-replies.sh`, `test/async-extensions.sh`, `test/mutant-role.sh`, `test/clerk-role.sh`, `test/commit-guard-launch.sh`, `test/commit-guard.sh`, `test/handoff.sh`, `test/fp-launch.sh`, `test/fp-languages.sh`, `test/prompt-files.sh` | Tests of `agent-role` and `hw` with a stub herdr and a stub pi, and unit tests of the extensions with a fake Pi API |
 | `test/install-links.sh` | Test of the links that `install.sh` makes, in a temporary home |
 | `pi/settings.json` | Portable Pi settings (see `pi/README.md`) |
 
@@ -218,6 +219,8 @@ anywhere. You can run it again at any time. It makes these links:
 | `~/.local/bin/agent-role` | `agents/bin/agent-role` | always |
 | `~/.pi/agent/skills/orchestrate` | `agents/skills/orchestrate` | `~/.pi/agent` exists |
 | `~/.claude/skills/orchestrate` | `agents/skills/orchestrate` | `~/.claude` exists |
+| `~/.pi/agent/extensions/orch-wake.ts` | `agents/pi/extensions/orch-wake.ts` | `~/.pi/agent` exists |
+| `~/.pi/agent/extensions/handoff.ts` | `agents/pi/extensions/handoff.ts` | `~/.pi/agent` exists |
 | `$ZSH_CUSTOM/herdr.zsh` | `terminals/herdr/herdr.zsh` | oh-my-zsh is installed |
 
 oh-my-zsh loads `$ZSH_CUSTOM/*.zsh`, so `hw` and `ht` need no line in

@@ -21,6 +21,8 @@ unset XDG_DATA_HOME
 
 dst=$HOME/.pi/agent/extensions/orch-wake.ts
 src=$AGENT_ROLES_HOME/agents/pi/extensions/orch-wake.ts
+handoff_dst=$HOME/.pi/agent/extensions/handoff.ts
+handoff_src=$AGENT_ROLES_HOME/agents/pi/extensions/handoff.ts
 
 failures=0
 pass() { echo "PASS: $1"; }
@@ -29,6 +31,8 @@ fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 out=$(bash "$install" 2>&1) || fail "install failed: $out"
 [[ -L $dst && $(readlink "$dst") == "$src" && -f $dst ]] &&
   pass 'install links orch-wake.ts into ~/.pi/agent/extensions' || fail "no orch-wake link: $out"
+[[ -L $handoff_dst && $(readlink "$handoff_dst") == "$handoff_src" && -f $handoff_dst ]] &&
+  pass 'install links handoff.ts into ~/.pi/agent/extensions' || fail "no handoff link: $out"
 missing_fp=""
 for l in rust ruby typescript go java; do
   [[ -s $AGENT_ROLES_HOME/agents/shared/fp/$l.md ]] || missing_fp+=" $l.md"
@@ -107,8 +111,8 @@ rm -f "$b" "$b.1" "$b.2"
 
 # --uninstall removes our links and leaves a foreign link.
 out=$(bash "$install" --uninstall 2>&1)
-[[ ! -e $dst && ! -L $dst && ! -L $HOME/.local/bin/agent-role ]] &&
-  pass '--uninstall removes the orch-wake link' || fail "uninstall: $out"
+[[ ! -e $dst && ! -L $dst && ! -e $handoff_dst && ! -L $handoff_dst && ! -L $HOME/.local/bin/agent-role ]] &&
+  pass '--uninstall removes the orch-wake and handoff links' || fail "uninstall: $out"
 ln -s "$tmp/foreign/orch-wake.ts" "$dst"
 bash "$install" --uninstall >/dev/null 2>&1
 [[ $(readlink "$dst") == "$tmp/foreign/orch-wake.ts" ]] &&
