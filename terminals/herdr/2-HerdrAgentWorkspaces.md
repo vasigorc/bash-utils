@@ -17,9 +17,9 @@
 
 ## Named lineups
 
-Use `hw --team core` or `ht --team primavera` to select a lineup from the
+Use `hw --team forge` or `ht --team bench` to select a lineup from the
 machine-local agent-roles config. This creates the usual layout and starts
-only its orchestrator. `hw --team primavera -r reviewer` starts only that
+only its orchestrator. `hw --team bench -r reviewer` starts only that
 worker in chat mode instead. Later workers inherit the tab's team.
 Model precedence is explicit `-m` > `HW_MODEL` > team assignment > client
 default; `--team` does not disable `HW_MODEL`.
@@ -30,12 +30,12 @@ reused tab id cannot carry an old binding into this layout, even without
 helpers may reuse stale context; inheritance warns about that limitation.
 
 For an orchestrator without the editor layout, run
-`agent-role orchestrator --team primavera` inside Herdr. Use `--pane ID` to
+`agent-role orchestrator --team bench` inside Herdr. Use `--pane ID` to
 reuse an existing shell pane. Its Pi config, extensions and tools stay normal;
 worker isolation and task reply rules do not apply to the orchestrator.
 
 Teams cannot be switched on a bound tab. Start a new tab for another lineup.
-`agent-role reviewer --team core --chat --dry-run` previews a launch without
+`agent-role reviewer --team forge --chat --dry-run` previews a launch without
 binding the tab. See [the agent guide](../../agents/README.md#named-teams) for
 config, pins, fallback and Claude compatibility rules.
 
@@ -271,7 +271,7 @@ with no split. The main use is to start only the orchestrator from a shell:
 
 ```sh
 agent-role orchestrator --here
-agent-role orchestrator --here --team primavera --preset strong
+agent-role orchestrator --here --team bench --preset strong
 agent-role pm --here --chat --focus
 ```
 

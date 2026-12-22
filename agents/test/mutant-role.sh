@@ -49,7 +49,7 @@ check 'approved public model presets' jq -e '.presets == {
   "coder":"anthropic/claude-sonnet-5-5", "strong":"anthropic/claude-opus-5-5",
   "critic":"openai/gpt-6.1-sol", "budget":"fireworks/fireworks:accounts/fireworks/models/deepseek-v4p1-flash"
 }' "$AGENT_ROLES_CONFIG"
-for team in none core primavera; do
+for team in none forge bench; do
   args=()
   [[ $team == none ]] || args=(--team "$team")
   if launch mutant "${args[@]}" --dry-run >"$tmp/dry" 2>"$tmp/err"; then
@@ -59,11 +59,11 @@ for team in none core primavera; do
     check "$team keeps worker isolation" grep -Fq "PI_CODING_AGENT_DIR=$AGENT_ROLES_PI_DIR" "$tmp/dry"
   else echo "FAIL: $team mutant dry-run"; cat "$tmp/err"; failures=$((failures + 1)); fi
 done
-check 'both example teams assign mutant budget' jq -e '.teams.core.mutant == "budget" and .teams.primavera.mutant == "budget"' "$AGENT_ROLES_CONFIG"
+check 'both example teams assign mutant budget' jq -e '.teams.forge.mutant == "budget" and .teams.bench.mutant == "budget"' "$AGENT_ROLES_CONFIG"
 # Older live configs need not declare mutant: frontmatter supplies budget.
-jq 'del(.teams.core.mutant)' "$AGENT_ROLES_CONFIG" >"$tmp/fallback.json"
-AGENT_ROLES_CONFIG="$tmp/fallback.json" launch mutant --team core --dry-run >"$tmp/fallback" 2>&1 || failures=$((failures + 1))
-check 'missing team assignment falls back to budget' grep -q 'team: core; preset: budget' "$tmp/fallback"
+jq 'del(.teams.forge.mutant)' "$AGENT_ROLES_CONFIG" >"$tmp/fallback.json"
+AGENT_ROLES_CONFIG="$tmp/fallback.json" launch mutant --team forge --dry-run >"$tmp/fallback" 2>&1 || failures=$((failures + 1))
+check 'missing team assignment falls back to budget' grep -q 'team: forge; preset: budget' "$tmp/fallback"
 for mode in task chat; do
   args=()
   [[ $mode == task ]] || args=(--chat)

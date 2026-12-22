@@ -19,8 +19,8 @@ Permission checks cannot read variables, so the user must approve the command.
 
 ## Named teams
 
-`hw --team core` and `ht --team primavera` select the tab's lineup and start
-only its orchestrator. `agent-role orchestrator --team primavera` starts
+`hw --team forge` and `ht --team bench` select the tab's lineup and start
+only its orchestrator. `agent-role orchestrator --team bench` starts
 only an orchestrator pane inside Herdr, without the editor layout. Add
 `--here` to run it in the calling pane instead of a new pane; exit the client
 to return to the shell, then resume with `--here --session ID`. `--stop` and

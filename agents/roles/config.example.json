@@ -6,7 +6,7 @@
     "budget": "fireworks/fireworks:accounts/fireworks/models/deepseek-v4p1-flash"
   },
   "teams": {
-    "core": {
+    "forge": {
       "orchestrator": "strong",
       "dev": "coder",
       "reviewer": "critic",
@@ -15,7 +15,7 @@
       "mutant": "budget",
       "clerk": "budget"
     },
-    "primavera": {
+    "bench": {
       "orchestrator": "critic",
       "dev": "budget",
       "reviewer": "strong",

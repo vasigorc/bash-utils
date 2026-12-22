@@ -85,22 +85,22 @@ else
   failures=$((failures + 1))
 fi
 
-# 2. --list-teams prints clerk for both core and primavera.
+# 2. --list-teams prints clerk for both forge and bench.
 if launch --list-teams >"$tmp/teams" 2>"$tmp/teams.err"; then
   check 'list-teams has no stderr warnings' test ! -s "$tmp/teams.err"
-  awk '/^core$/{f=1;next} /^$/{f=0} f' "$tmp/teams" >"$tmp/team-core"
-  awk '/^primavera$/{f=1;next} /^$/{f=0} f' "$tmp/teams" >"$tmp/team-primavera"
-  check 'list-teams prints clerk for core' grep -Eq '^  clerk[[:space:]]+budget -> fireworks/fireworks:accounts/fireworks/models/deepseek-v4p1-flash$' "$tmp/team-core"
-  check 'list-teams prints clerk for primavera' grep -Eq '^  clerk[[:space:]]+budget -> fireworks/fireworks:accounts/fireworks/models/deepseek-v4p1-flash$' "$tmp/team-primavera"
-  check 'both example teams assign clerk budget' jq -e '.teams.core.clerk == "budget" and .teams.primavera.clerk == "budget"' "$AGENT_ROLES_CONFIG"
+  awk '/^forge$/{f=1;next} /^$/{f=0} f' "$tmp/teams" >"$tmp/team-forge"
+  awk '/^bench$/{f=1;next} /^$/{f=0} f' "$tmp/teams" >"$tmp/team-bench"
+  check 'list-teams prints clerk for forge' grep -Eq '^  clerk[[:space:]]+budget -> fireworks/fireworks:accounts/fireworks/models/deepseek-v4p1-flash$' "$tmp/team-forge"
+  check 'list-teams prints clerk for bench' grep -Eq '^  clerk[[:space:]]+budget -> fireworks/fireworks:accounts/fireworks/models/deepseek-v4p1-flash$' "$tmp/team-bench"
+  check 'both example teams assign clerk budget' jq -e '.teams.forge.clerk == "budget" and .teams.bench.clerk == "budget"' "$AGENT_ROLES_CONFIG"
 else
   echo 'FAIL: agent-role --list-teams'
   cat "$tmp/teams.err"
   failures=$((failures + 1))
 fi
 
-# 3. --dry-run for none, core, and primavera.
-for team in none core primavera; do
+# 3. --dry-run for none, forge, and bench.
+for team in none forge bench; do
   args=()
   [[ $team == none ]] || args=(--team "$team")
   if launch clerk ${args[@]+"${args[@]}"} --dry-run >"$tmp/dry" 2>"$tmp/err"; then
@@ -116,9 +116,9 @@ for team in none core primavera; do
 done
 
 # 4. Team assignment overrides frontmatter; omitting it falls back to budget.
-jq '.teams.core.clerk = "critic"' "$AGENT_ROLES_CONFIG" >"$tmp/override.json"
-if AGENT_ROLES_CONFIG="$tmp/override.json" launch clerk --team core --dry-run >"$tmp/override" 2>&1; then
-  check 'team assignment overrides frontmatter preset' grep -q 'team: core; preset: critic' "$tmp/override"
+jq '.teams.forge.clerk = "critic"' "$AGENT_ROLES_CONFIG" >"$tmp/override.json"
+if AGENT_ROLES_CONFIG="$tmp/override.json" launch clerk --team forge --dry-run >"$tmp/override" 2>&1; then
+  check 'team assignment overrides frontmatter preset' grep -q 'team: forge; preset: critic' "$tmp/override"
   check 'team override resolves critic model' grep -q -- '--model openai/gpt-6.1-sol' "$tmp/override"
 else
   echo 'FAIL: clerk team override dry-run'
@@ -126,9 +126,9 @@ else
   failures=$((failures + 1))
 fi
 
-jq 'del(.teams.core.clerk)' "$AGENT_ROLES_CONFIG" >"$tmp/fallback.json"
-if AGENT_ROLES_CONFIG="$tmp/fallback.json" launch clerk --team core --dry-run >"$tmp/fallback" 2>&1; then
-  check 'missing team assignment falls back to budget' grep -q 'team: core; preset: budget' "$tmp/fallback"
+jq 'del(.teams.forge.clerk)' "$AGENT_ROLES_CONFIG" >"$tmp/fallback.json"
+if AGENT_ROLES_CONFIG="$tmp/fallback.json" launch clerk --team forge --dry-run >"$tmp/fallback" 2>&1; then
+  check 'missing team assignment falls back to budget' grep -q 'team: forge; preset: budget' "$tmp/fallback"
   check 'fallback resolves budget model' grep -q -- '--model fireworks/fireworks:accounts/fireworks/models/deepseek-v4p1-flash' "$tmp/fallback"
 else
   echo 'FAIL: clerk fallback dry-run'
@@ -204,8 +204,8 @@ done
 
 # 7. Explicit /bin/bash (macOS Bash 3.2) smoke check when present.
 if [[ -x /bin/bash ]]; then
-  if /bin/bash "$root/agents/bin/agent-role" clerk --team primavera --dry-run >"$tmp/b32" 2>"$tmp/b32.err"; then
-    check '/bin/bash runs clerk --dry-run cleanly' grep -q 'team: primavera; preset: budget' "$tmp/b32"
+  if /bin/bash "$root/agents/bin/agent-role" clerk --team bench --dry-run >"$tmp/b32" 2>"$tmp/b32.err"; then
+    check '/bin/bash runs clerk --dry-run cleanly' grep -q 'team: bench; preset: budget' "$tmp/b32"
   else
     echo 'FAIL: /bin/bash clerk --dry-run'
     cat "$tmp/b32.err"

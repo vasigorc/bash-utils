@@ -16,8 +16,8 @@ still exit 0; an invalid config or `teams` block exits non-zero.
 
 | Team | orchestrator | dev | reviewer | qa | pm | mutant | clerk |
 |---|---|---|---|---|---|---|---|
-| core | strong | coder | critic | critic | strong | budget | budget |
-| primavera | critic | budget | strong | coder | strong | budget | budget |
+| forge | strong | coder | critic | critic | strong | budget | budget |
+| bench | critic | budget | strong | coder | strong | budget | budget |
 
 Starting a team starts only the selected member. Workers start on demand.
 Without a team, existing frontmatter presets and defaults stay unchanged.
@@ -42,7 +42,7 @@ can reuse persisted context. Inheritance prints a warning about this limit;
 use `hw`/`ht` for fresh tabs rather than relying on plain-tab id uniqueness.
 No unsupported Herdr identifier or server-start heuristic is used.
 
-Pins protect the team's baseline: Primavera's reviewer can start on `strong`
+Pins protect the team's baseline: bench's reviewer can start on `strong`
 without `--force`. Global `AGENT_ROLES_PRESET` does not override pinned roles.
 `--models` includes team identity. Pi restart/model changes retain the team,
 cwd and session, including an explicit saved no-team choice; a chat restart
@@ -68,10 +68,10 @@ also supported, but Claude restart/model-switch commands are not supported.
 | I want to… | Run |
 |---|---|
 | Start an orchestrator | `hw` (new workspace) or `ht` (new tab) |
-| Select a named lineup | `hw --team core` or `ht --team primavera` |
-| Start just an orchestrator in this tab | `agent-role orchestrator --team primavera` |
+| Select a named lineup | `hw --team forge` or `ht --team bench` |
+| Start just an orchestrator in this tab | `agent-role orchestrator --team bench` |
 | Start an agent in this pane, no split | `agent-role orchestrator --here` |
-| Chat with a team member | `hw --team primavera -r reviewer` |
+| Chat with a team member | `hw --team bench -r reviewer` |
 | Chat with pm or qa in this tab | `agent-role pm --chat --focus` |
 | Chat with one role in a new workspace | `hw -r pm` |
 | Pick the model | `hw -m strong`, `agent-role qa --chat --focus --preset strong` |
@@ -117,7 +117,7 @@ shell pane:
 
 ```sh
 agent-role orchestrator --here
-agent-role orchestrator --here --team primavera --preset strong
+agent-role orchestrator --here --team bench --preset strong
 agent-role pm --here --chat --focus --session pm-20260101
 ```
 
@@ -262,7 +262,7 @@ To use another model, give a preset name or a `provider/id`:
 | `agent-role --list-teams` | Lists the configured named teams and their model lineups |
 | `agent-role mutant` | Starts the test measurer on `budget` in the side column |
 | `agent-role clerk` | Starts the doc and forge clerk on `budget` in the side column |
-| `agent-role mutant --team primavera --dry-run` | Shows the team model and launch without starting an agent |
+| `agent-role mutant --team bench --dry-run` | Shows the team model and launch without starting an agent |
 | `AGENT_ROLES_PRESET=auto agent-role dev` | Starts each role that is not pinned on `auto` |
 | `agent-role --set-model NAME strong` | Switches a running agent with the Pi command `/model`. The session stays. This works also while the agent works: the next model request uses the new model. An agent that has had no task yet starts again in a new pane, as with `--restart`, and the command prints the new start |
 | `agent-role --restart NAME --preset strong` | Stops the agent and starts it again on the same session, in a new pane. Use it when the agent is stuck |
