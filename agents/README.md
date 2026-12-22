@@ -91,7 +91,7 @@ herdr.
 | `shared/STYLE.md` | ASD-STE100 writing rules for the orchestrator only |
 | `shared/COMMITS.md` | Commit message rules (no `Co-authored-by:`, no AI attribution, no emoji, title and body form). Every role agent and the orchestrator get it, right after `_base.md` for a role agent and after `STYLE.md` for the orchestrator |
 | `skills/orchestrate/SKILL.md` | Orchestrator rules and commands (Pi and Claude Code) |
-| `shared/fp/{rust,ruby,typescript,go,java}.md` | Functional-style rules for one language each: data, immutability, matching, errors, iteration and recursion, effects, libraries. Only dev and reviewer are told to read them, on demand |
+| `shared/fp/{rust,ruby,typescript,javascript,go,java}.md` | Functional-style rules for one language each: data, immutability, matching, errors, iteration and recursion, effects, libraries. Only dev and reviewer are told to read them, on demand |
 | `roles/_base.md` | Rules that every role agent gets |
 | `roles/_task.md`, `roles/_chat.md` | Added by mode: `_task.md` (orchestrator and `STATUS:` report) by default, `_chat.md` (a person, no report) with `--chat` |
 | `roles/{dev,reviewer,qa,pm,mutant,clerk}.md` | One role each: frontmatter (`preset`, `tools`, `pane`) and a prompt |

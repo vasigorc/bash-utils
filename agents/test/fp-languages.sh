@@ -19,7 +19,7 @@ pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 check() { local d=$1; shift; if "$@" >"$tmp/check.out" 2>&1; then pass "$d"; else fail "$d"; cat "$tmp/check.out"; fi; }
 
-langs=(rust ruby typescript go java)
+langs=(rust ruby typescript javascript go java)
 sections=$(printf '%s\n' '## Data' '## Immutability' '## Matching' '## Errors' \
   '## Iteration and recursion' '## Effects (time, randomness, environment)' '## Libraries')
 
@@ -69,9 +69,25 @@ check 'rust.md has a Done/More step enum for mutual recursion' \
   has "$fp/rust.md" 'Done(T).*More'
 check 'rust.md warns about Box<dyn FnOnce> steps' has "$fp/rust.md" 'Box<dyn FnOnce>'
 check 'rust.md keeps the tailcall lines' has "$fp/rust.md" '#\[tailcall\]'
+# TypeScript and JavaScript have one file each.
+check 'javascript.md gates toSorted' has "$fp/javascript.md" 'toSorted.*Node 20'
+for l in typescript javascript; do
+  check "$l.md has the shared-mutation rule for promises" \
+    has "$fp/$l.md" 'Do not mutate an object or array that several promises share'
+done
+check 'javascript.md has the result shape' \
+  has "$fp/javascript.md" '{ ok: true, value }.*{ ok: false, error }'
+check 'javascript.md matches an error by code or instanceof and rethrows' \
+  has "$fp/javascript.md" "err?\.code === 'ENOENT'.*instanceof.*[Rr]ethrow"
+check 'javascript.md gates the error cause' \
+  has "$fp/javascript.md" 'cause: err })` (Node 16\.9+)'
+check 'typescript.md has no (types) mark' \
+  bash -c '! grep -q "(types)" "$1"' _ "$fp/typescript.md"
+
 # The match form must come after the phrase: the words "type switch",
 # "sealed type" and "case/in" are in other sections of these files too.
 for pair in 'typescript:switch. on the .kind. field' 'go:type switch.*see Matching' \
+  'javascript:switch. on the .kind. field.*default. throws' \
   'java:sealed type.*see Matching' 'ruby:.case./.in..*see Matching'; do
   l=${pair%%:*}
   check "$l.md names mutual recursion" has "$fp/$l.md" 'mutual recursion'

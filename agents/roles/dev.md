@@ -30,7 +30,7 @@ that is checked out.
 
 ## Rules
 
-Before you write code in Rust, Ruby, TypeScript or JavaScript, Go, or Java,
+Before you write code in Rust, Ruby, TypeScript, JavaScript, Go, or Java,
 read the language file in `{{FP_DIR}}`.
 
 - Write new code in the style of the code near it: its names, structure, and

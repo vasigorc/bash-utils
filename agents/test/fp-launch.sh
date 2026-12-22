@@ -43,10 +43,10 @@ ar=$root/agents/bin/agent-role
 prompt_of() { "$ar" "$@" --dry-run 2>/dev/null | sed -n 's/.*--append-system-prompt\(-file\)\{0,1\} \([^ ]*\).*/\2/p'; }
 # fp_path FILE: the path in the pointer line of a prompt. Empty when none.
 fp_path() { sed -n 's/^read the language file in `\(.*\)`\.$/\1/p' "$1" | head -n 1; }
-has_five() { local l; for l in rust ruby typescript go java; do [[ -s $1/$l.md ]] || return 1; done; }
+has_langs() { local l; for l in rust ruby typescript javascript go java; do [[ -s $1/$l.md ]] || return 1; done; }
 phys() { (cd "$1" && pwd -P); }
 absolute() { [[ $1 == /* ]]; }
-is_fp_dir() { [[ -d $1 && $(cd "$1" && pwd -P) == "$2" ]] && has_five "$1"; }
+is_fp_dir() { [[ -d $1 && $(cd "$1" && pwd -P) == "$2" ]] && has_langs "$1"; }
 
 real_fp=$(phys "$root/agents")/shared/fp
 
@@ -56,7 +56,7 @@ for spec in 'dev' 'dev --chat' 'reviewer' 'reviewer --chat'; do
   p=$(prompt_of $spec)
   d=$(fp_path "$p")
   check "'$spec' prompt has a pointer with an absolute path" absolute "$d"
-  check "'$spec' pointer path is the shared/fp dir with the five files" is_fp_dir "$d" "$real_fp"
+  check "'$spec' pointer path is the shared/fp dir with the language files" is_fp_dir "$d" "$real_fp"
 done
 
 # 2. No prompt of any role keeps a raw token. Only dev and reviewer have the
@@ -82,9 +82,9 @@ mk_alt() { # dir: roles and a shared/fp next to it
   cp "$root/agents/roles/dev.md" "$root/agents/roles/reviewer.md" "$1/roles/"
   cp "$root/agents/shared/fp/"*.md "$1/shared/fp/"
 }
-check 'the repo has the five language files' has_five "$root/agents/shared/fp"
+check 'the repo has all the language files' has_langs "$root/agents/shared/fp"
 fp_ready=0
-has_five "$root/agents/shared/fp" && fp_ready=1
+has_langs "$root/agents/shared/fp" && fp_ready=1
 if ((fp_ready)); then
 for name in alt 'a&b\c d&e' '&' '\&' 'x/&/y' '{{FP_DIR}}'; do
   alt=$tmp/$name

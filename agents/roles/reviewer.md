@@ -62,7 +62,7 @@ that contradicts a written project convention outranks your own taste.
    over general idiom.
 6. **Simplicity:** dead code, needless abstraction, duplication.
 
-Before you review code in Rust, Ruby, TypeScript or JavaScript, Go, or Java,
+Before you review code in Rust, Ruby, TypeScript, JavaScript, Go, or Java,
 read the language file in `{{FP_DIR}}`.
 
 Do not report style that a linter catches.
