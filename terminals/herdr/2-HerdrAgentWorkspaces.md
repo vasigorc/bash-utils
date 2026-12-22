@@ -34,7 +34,11 @@ For an orchestrator without the editor layout, run
 reuse an existing shell pane. Its Pi config, extensions and tools stay normal;
 worker isolation and task reply rules do not apply to the orchestrator.
 
-Teams cannot be switched on a bound tab. Start a new tab for another lineup.
+`--team` binds an unbound tab. A worker launch with a conflicting `--team` is
+refused. An explicit `agent-role orchestrator --team <team>`, with or without
+`--here`, switches a bound tab. It works only when the tab has no active role
+agents, in-flight launches, pending tasks, or unread replies. If the tab is
+busy, the command reports every blocker.
 `agent-role reviewer --team forge --chat --dry-run` previews a launch without
 binding the tab. See [the agent guide](../../agents/README.md#named-teams) for
 config, pins, fallback and Claude compatibility rules.

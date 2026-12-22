@@ -29,11 +29,15 @@ model choices over an existing config.
 Selection is stored atomically under `AGENT_ROLES_STATE_DIR/tabs` (default
 `$XDG_STATE_HOME/agent-roles`, or `~/.local/state/agent-roles`). Each Herdr tab
 has its own byte-encoded key. Workers in that tab inherit the selection;
-`--team` can bind an unbound tab but cannot change a bound one. New `hw`/`ht`
-tabs use only the explicit team, never the caller's selection. Immediately
-after creation, the helpers clear any binding from a previous use of that tab
-id, including for plain (no-team) tabs. The internal `--init-fresh-tab` path
-is only for that creation boundary; never use it to reset a live tab.
+`--team` binds an unbound tab. A worker launch with a conflicting `--team` is
+refused. An explicit `agent-role orchestrator --team <team>`, with or without
+`--here`, switches a bound tab. It works only when the tab has no active role
+agents, in-flight launches, pending tasks, or unread replies. If the tab is
+busy, the command reports every blocker. New `hw`/`ht` tabs use only the
+explicit team, never the caller's selection. Immediately after creation, the
+helpers clear any binding from a previous use of that tab id, including for
+plain (no-team) tabs. The internal `--init-fresh-tab` path is only for that
+creation boundary; never use it to reset a live tab.
 `--dry-run` shows the team and preset without binding or creating panes.
 
 Tab incarnation is not verified: the inspected Herdr 0.9.5 installed docs do
