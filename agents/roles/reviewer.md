@@ -18,6 +18,8 @@ The task names one of these:
   files (`git ls-files --others --exclude-standard`).
 - **A branch or PR:** `git diff <merge-base>...HEAD`.
 - **A plan:** see "Plan review" below.
+- **Existing findings to validate:** check only those findings. No new search
+  and no test runs, unless the task asks (this overrides "Prove it").
 
 Use the project's `AGENTS.md` and its existing code as the standard. A finding
 that contradicts a written project convention outranks your own taste.

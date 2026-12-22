@@ -6,7 +6,8 @@
 #   agent-role ROLE [--team TEAM] [--chat] [--focus] [--preset PRESET [--force]] [--name NAME]
 #              [--pane right|down|up|left|side|PANE_ID] [--here] [--cwd DIR] [--session ID]
 #              [--dry-run]
-#   agent-role --prompt NAME [OPTION...] <<'TASK'
+#   agent-role --prompt NAME [--limit MINUTES] [OPTION...] <<'TASK'
+#   agent-role --limit NAME MINUTES
 #   agent-role --set-model NAME PRESET [--force]
 #   agent-role --restart NAME [--preset PRESET] [--force]
 #   agent-role --list
@@ -62,6 +63,14 @@
 #                 `herdr agent prompt`. Each OPTION (for example --wait
 #                 --timeout 300000) goes to herdr. The task is not given to a
 #                 shell, so backticks and $(...) in it stay text.
+#                 --limit MINUTES is not for herdr: it sets the time limit of
+#                 a reviewer task (default 15). Only with an async wake, so
+#                 not with --wait.
+# --limit NAME MINUTES
+#                 change the time limit of the pending task of a reviewer.
+#                 MINUTES counts from the start of the task. If MINUTES - 5
+#                 has passed by now, no question comes: only the end. Prints
+#                 {"name", "limit_minutes"}.
 # --set-model NAME PRESET
 #                 switch a running agent to the model of PRESET with the Pi
 #                 command /model. The session and its history stay. Prints
@@ -220,14 +229,15 @@ task_prefix() { # name
 
 # Remove the task files of an agent: the markers (pending/ and sync/, one file
 # for each task id, and the older <name>.json), the replies, the replies that a
-# watcher has claimed and not yet handled (claiming/), the handled files and the
-# ready file. Run it when the agent stops: nobody waits for its
-# old task any more. The caller holds the lock of the agent, so a --prompt that
+# watcher has claimed and not yet handled (claiming/), the handled files, the
+# sent stages (stages/) and the ready file. Run it when the agent stops: nobody
+# waits for its old task any more. The caller holds the lock of the agent, so a --prompt that
 # runs now does not write a marker that we remove, or the other way round.
 remove_task_files() { # name prefix
   rm -f "$state_root/pending/$2/$1.json" "$state_root/pending/$2/$1".*.json \
     "$state_root/sync/$2/$1".*.json "$state_root/replies/$2/$1".* \
     "$state_root/claiming/$2/$1".* \
+    "$state_root/stages/$2/$1.json" "$state_root/stages/$2/$1".*.json \
     "$state_root/handled/$2/$1".* "$state_root/ready/$2/$1.json"
 }
 
@@ -444,7 +454,7 @@ async_ready() { # name prefix
 # exclusive flock(2) lock, held by one command at a time (see below). Every
 # dispatch to an agent with a state file takes it: it
 # guards the check and the marker write, and for a plain prompt also the call
-# to herdr. --stop takes it too. An async prompt leaves a marker of its own
+# to herdr. --stop and --limit take it too. An async prompt leaves a marker of its own
 # task, pending/<prefix>/<name>.<task id>.json, and a --wait prompt one in
 # sync/<prefix>/<name>.<task id>.json (a worker of an older version reads only
 # pending/, and must not take a --wait call for a task). The marker holds the
@@ -606,35 +616,108 @@ clear_handled() { # name prefix caller_session
   rm -f "$h" "$md" || die "cannot remove the old reply files of $n"
 }
 
-# Write the pending marker of a task: a new temp file, then mv.
-write_pending_marker() { # file prefix name mode task_id caller_session caller_pane
-  local file=$1 n=$3 mode=$4 id=$5 session=$6 pane=$7 tmp
+# A time limit is a positive whole number of minutes.
+check_limit() { # value
+  [[ $1 =~ ^[1-9][0-9]*$ ]] || die "--limit needs a positive whole number of minutes, not '$1'"
+}
+
+# Write the pending marker of a task: a new temp file, then mv. It takes the
+# role and the session of the agent from its state file: orch-wake.ts needs the
+# role for the schedule of the task, and the session for its cost.
+write_pending_marker() { # file prefix name mode task_id caller_session caller_pane [limit_minutes]
+  local file=$1 n=$3 mode=$4 id=$5 session=$6 pane=$7 limit=${8:-} tmp
   mkdir -p "${file%/*}" || die "cannot create ${file%/*}"
   tmp=$(mktemp "${file%/*}/.$n.tmp.XXXXXX") ||
     die "cannot create a temporary file in ${file%/*}"
   if ! jq -nc --arg name "$n" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg mode "$mode" \
     --arg task_id "$id" --arg session "$session" --arg pane "$pane" \
+    --arg limit "$limit" --arg dir "$agent_dir" --slurpfile st "$meta/$n.json" \
     '{name: $name, started_at: $at, task_id: $task_id, mode: $mode}
       + (if $session != "" then {caller_session: $session} else {} end)
-      + (if $pane != "" then {caller_pane: $pane} else {} end)' >"$tmp"; then
+      + (if $pane != "" then {caller_pane: $pane} else {} end)
+      + ($st[0] | {role, session, session_dir: (.session_dir // $dir)}
+        | with_entries(select((.value // "") != "")))
+      + (if $limit != "" then {limit_minutes: ($limit | tonumber)} else {} end)' >"$tmp"; then
     rm -f "$tmp"
     die "cannot write the pending marker: $file"
   fi
   mv "$tmp" "$file" || { rm -f "$tmp"; die "cannot write the pending marker: $file"; }
 }
 
+# Change the time limit of the pending task of a reviewer, under the lock of
+# the agent. MINUTES counts from the start of the task.
+set_limit() { # name minutes
+  safe_component "$1" || die "bad agent name: $1"
+  local n=$1 minutes=$2 p f marker="" role tmp id reply
+  local ended="the task of $n has ended. No limit to change."
+  check_limit "$minutes"
+  p=$(agent_prefix "$n")
+  [[ -n $p ]] && safe_component "$p" || die "no role agent $n (agent-role --models lists them)"
+  acquire_task_lock "$state_root/locks/$p/$n.lock"
+  for f in "$state_root/pending/$p/$n".*.json; do
+    [[ ! -f $f ]] || marker=$f
+  done
+  [[ -n $marker ]] || die "$n has no pending async task. No limit to change."
+  # role-reply.ts takes no lock: the marker can go at any time.
+  if ! role=$(jq -er 'objects | .role // ""' "$marker" 2>/dev/null); then
+    [[ -f $marker ]] || die "$ended"
+    die "cannot read the pending marker of $n: $marker"
+  fi
+  [[ $role == reviewer ]] ||
+    die "the pending task of $n has no time limit: only a reviewer task has one"
+  tmp=$(mktemp "${marker%/*}/.$n.tmp.XXXXXX") ||
+    die "cannot create a temporary file in ${marker%/*}"
+  # limit_set_at: orch-wake.ts asks no question whose time has passed by then.
+  if ! { jq -c --argjson m "$minutes" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.limit_minutes = $m | .limit_set_at = $at' "$marker" >"$tmp" 2>/dev/null && mv "$tmp" "$marker"; }; then
+    rm -f "$tmp"
+    [[ -f $marker ]] || die "$ended"
+    die "cannot change the limit of $n: $marker"
+  fi
+  # role-reply.ts removes the marker without the lock, after it writes the
+  # reply. A reply here means that the mv can have brought the marker back.
+  id=${marker##*/"$n".}
+  id=${id%.json}
+  for reply in "$state_root/replies/$p/$n.$id.json" "$state_root/claiming/$p/$n.$id.json".* \
+    "$state_root/handled/$p/$n.$id.json"; do
+    [[ ! -e $reply ]] || { rm -f "$marker"; die "$ended"; }
+  done
+  release_task_lock
+  jq -nc --arg name "$n" --argjson m "$minutes" '{name: $name, limit_minutes: $m}'
+}
+
 # Give the task on stdin to the agent. The task goes to herdr as one argument,
 # and no shell reads it.
-prompt_agent() { # name [herdr option...]
-  local name=$1 task opt p="" marker="" sync=0 rc task_id="" mode=plain target_pane="" target=$1
+prompt_agent() { # name [--limit minutes] [herdr option...]
+  local name=$1 task p="" marker="" sync=0 rc task_id="" mode=plain target_pane="" target=$1
   local orig_launch_id orig_pane cur_launch_id cur_pane cur_p
-  local caller_session=${AGENT_ROLES_ASYNC_SESSION:-} caller_pane=$self
+  local caller_session=${AGENT_ROLES_ASYNC_SESSION:-} caller_pane=$self limit=""
+  local -a herdr_opts=()
   shift
   safe_component "$name" || die "bad agent name: $name"
+  # --limit is ours. Every other option goes to herdr.
+  while (($#)); do
+    case $1 in
+      --limit)
+        (($# >= 2)) || die "--limit needs a number of minutes"
+        check_limit "$2"
+        limit=$2
+        shift 2 ;;
+      --limit=*) die "give the limit as: --limit MINUTES" ;;
+      *)
+        [[ $1 != --wait ]] || sync=1
+        herdr_opts+=("$1")
+        shift ;;
+    esac
+  done
   [[ ! -t 0 ]] || die "give the task on stdin: agent-role --prompt $name <<'TASK'"
   task=$(cat)
   [[ -n ${task//[[:space:]]/} ]] || die "the task for $name is empty"
-  for opt in "$@"; do [[ $opt != --wait ]] || sync=1; done
+  if [[ -n $limit ]]; then
+    ((!sync)) || die "--limit does not work with --wait: a --wait call has no watchdog. Not sending."
+    [[ $(jq -r '.role // empty' "$meta/$name.json" 2>/dev/null || true) == reviewer ]] ||
+      die "--limit is only for a reviewer, and $name is not one. Not sending."
+  fi
   # Every dispatch to an agent with a state file is serialized by the lock of
   # the agent, and refused while the agent has a pending task or an unread
   # reply of another session:
@@ -683,7 +766,7 @@ prompt_agent() { # name [herdr option...]
       if [[ $mode == async ]]; then
         clear_handled "$name" "$p" "$caller_session"
         marker=$state_root/pending/$p/$name.$task_id.json
-        write_pending_marker "$marker" "$p" "$name" async "$task_id" "$caller_session" "$caller_pane"
+        write_pending_marker "$marker" "$p" "$name" async "$task_id" "$caller_session" "$caller_pane" "$limit"
       else
         # Send to the pane of this worker, not to its name: a name can name
         # another worker after a stop and a new launch, a pane id is gone when
@@ -706,6 +789,8 @@ prompt_agent() { # name [herdr option...]
       fi
     fi
   fi
+  [[ -z $limit || $mode == async ]] ||
+    die "--limit needs an async wake, and there is none for $name. Not sending."
   rc=0
   # (A --wait prompt goes to the pane id of the worker: see above.)
   # An async or a plain prompt returns at once, so the lock is held through the
@@ -713,7 +798,7 @@ prompt_agent() { # name [herdr option...]
   # until the task is sent, and cannot remove the marker before it. The old
   # command then cannot prompt a new worker and print a hint without a marker.
   # 9>&-: herdr does not get fd 9, so it cannot keep the lock after we release it.
-  herdr agent prompt "$target" "$task" "$@" 9>&- || rc=$?
+  herdr agent prompt "$target" "$task" ${herdr_opts[@]+"${herdr_opts[@]}"} 9>&- || rc=$?
   # The file of our own task id: no other task can lose its marker.
   if [[ -n $marker ]] && ((rc != 0)); then rm -f "$marker"; fi
   release_task_lock
@@ -1108,6 +1193,10 @@ while (($#)); do
       [[ $# -ge 2 ]] || usage 1
       shift
       prompt_agent "$@" && exit 0 || exit $? ;;
+    --limit)
+      [[ $# == 3 ]] || usage 1
+      set_limit "$2" "$3"
+      exit ;;
     --snapshot)
       [[ $# -le 2 ]] || usage 1
       snapshot "${2:-.}"

@@ -206,6 +206,24 @@ the ids differ, show `git diff --stat`, ask what to do, and never revert
 files yourself.
 
 
+## Reviewer time limit
+
+With async replies, a reviewer task has a time limit, 15 minutes by default.
+`orch-wake.ts` sends the orchestrator a status at 5 minutes, a question for
+you (continue, or stop?) 5 minutes before the limit, and at the limit the
+order to end the run. It only sends messages: the orchestrator stops the
+agent. Each message gives the elapsed time and the cost of the task, from the
+session file of the agent, or `cost unknown`. Each other role gets one alert
+after 15 minutes (`AGENT_ROLES_WATCHDOG_MS`).
+
+| Command | What it does |
+|---|---|
+| `agent-role --prompt NAME --limit 30` | Gives a reviewer task with a limit of 30 minutes. It needs the async wake, so it does not work with `--wait` |
+| `agent-role --limit NAME 45` | Changes the limit of the pending task of a reviewer. The minutes count from the start of the task. If the new limit minus 5 minutes has passed by then, no question comes: only the end |
+
+Both commands refuse an agent that is not a reviewer. The stages and what the
+orchestrator does at each one are in the `orchestrate` skill.
+
 ## Install
 
 From the root of this repo:
@@ -380,8 +398,8 @@ id), and a worker with `role-reply.ts` writes `ready/<prefix>/<name>.json`
 the exact session, so a stale `AGENT_ROLES_ASYNC` in a shell, or a reused
 pid, never makes it write a marker.
 
-Every `--prompt` to an agent takes a lock for that agent (`--stop` takes it
-too). An async task leaves the marker `pending/<prefix>/<name>.<task id>.json`,
+Every `--prompt` to an agent takes a lock for that agent (`--stop` and
+`--limit` take it too). An async task leaves the marker `pending/<prefix>/<name>.<task id>.json`,
 and a call with `--wait` leaves `sync/<prefix>/<name>.<task id>.json`. The
 marker holds the agent while the task runs: another `--prompt` is refused
 until the task ends or `agent-role --stop <name>` clears it, and a tab with
@@ -389,7 +407,9 @@ such a marker does not switch teams. One file for each task id means that a
 task removes only its own marker. The `--wait` marker is in its own dir, so a
 worker of an older version, which reads only `pending/`, never takes a
 `--wait` call for a task. It goes when the call ends, and the watchdog does not
-look at it. An async or plain prompt holds the lock until herdr has taken the
+look at it. The `pending/` marker also names the role and the session of the
+agent, and a reviewer limit. The watcher keeps the last stage that it sent for
+a reviewer task in `stages/<prefix>/`, so a new session does not send it again. An async or plain prompt holds the lock until herdr has taken the
 task (it returns at once), so a `--stop` that starts meanwhile waits and
 cannot remove the marker before the task is sent. A `--wait` prompt holds it
 only until its marker is written (it blocks for minutes), and sends the task to
@@ -413,7 +433,7 @@ a message that names the lock file. `agent-role` needs perl or python3 for
 this.
 
 The watcher moves a reply only under the lock of its worker, the same
-`locks/<prefix>/<name>.lock` that `--prompt` and `--stop` hold (Node takes it
+`locks/<prefix>/<name>.lock` that `--prompt`, `--limit` and `--stop` hold (Node takes it
 through perl or python3, on its own fd). It never waits
 for it: a locked worker is skipped, and the move is tried at the next poll. So
 the check that `--prompt` makes for unread replies sees a state that does not

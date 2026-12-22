@@ -167,7 +167,9 @@ Tell the orchestrator what you want. You do not need to name roles or the
   `pi -r` (it does not bring back the orchestrator prompt: for that, start
   `agent-role orchestrator --session <id>`). Only the session that gave the
   task wakes. The orchestrator reads the reply from a file, not from the pane.
-  If an agent has no reply for 15 minutes, a watchdog message arrives. After
+  If an agent has no reply for 15 minutes, a watchdog message arrives. A
+  reviewer has messages at 5, 10 and 15 minutes instead (see "Reviewer time
+  limit" in `agents/README.md`). After
   a herdr restart, a resumed worker has no reply extension until you run
   `agent-role --restart <name>`: `agent-role --prompt` then prints no `async`
   hint, and the orchestrator waits in the foreground.
@@ -328,6 +330,7 @@ The orchestrator then also sees the new agent's name.
 | Wait again, while it works | `herdr agent wait w4-t1-dev --timeout 300000` |
 | Read its output | `herdr agent read w4-t1-dev --source recent-unwrapped --lines 200` |
 | Stop the command that it runs | `herdr agent send-keys w4-t1-dev esc` |
+| Change the time limit of a reviewer task | `agent-role --limit w4-t1-reviewer 30` |
 | Snapshot of the files | `agent-role --snapshot` (a git tree id; equal ids mean no file changed) |
 | Focus its pane | `herdr agent focus w4-t1-dev` |
 | Close the tab (`ht`) | `herdr tab close w4:t1` |
@@ -385,7 +388,7 @@ the work back:
 | Claude: `agent_not_ready ... blocked during startup` | Claude Code shows the folder-trust dialog the first time in a directory. | Answer it in the pane. herdr then sees the agent. |
 | Status `blocked` | A permission prompt or a dialog waits for input. | Read the pane and answer. |
 | A wait runs to its timeout after the agent finished | The wait used `--until done`. herdr changes `done` to `idle` when someone looks at the pane. | Wait without `--until`: it ends at `idle`, `done`, or `blocked`. |
-| An agent works for a long time. Its pane shows one command, and the `Elapsed` time grows. | The command does not end, for example a server or a watch mode. The bash tool in Pi has no default timeout. | `herdr agent send-keys <name> esc` stops the command. The orchestrator asks you after 15 minutes. |
+| An agent works for a long time. Its pane shows one command, and the `Elapsed` time grows. | The command does not end, for example a server or a watch mode. The bash tool in Pi has no default timeout. | `herdr agent send-keys <name> esc` stops the command. The orchestrator asks you after 15 minutes (for a reviewer, after 10). |
 | The orchestrator reports that reviewer, qa, pm, mutant, or a forge-only or read-only clerk left files changed | A check wrote a file that git does not ignore, or the agent edited a file. mutant deliberately writes temporary mutations, but must restore the checkout to its before-run snapshot. | Stop work and read `git diff --stat <before> <after>`. Ask before restoring files or adding output to `.gitignore`; never revert automatically. For mutant, verify byte-for-byte restoration and equal before/after snapshots before any retry. |
 | A task arrived changed, or a command in it ran | The task was in double quotes. | Use `agent-role --prompt <name> <<'TASK'`. |
 | `invalid_agent_name` | Names must be lower case: `[a-z][a-z0-9_-]`, 32 characters or fewer. | Use `--name`. |

@@ -55,6 +55,7 @@ case "$1 $2" in
         { log "prompt-rejected $3"; echo '{"error":{"code":"agent_not_found"}}'; exit 1; }
     fi
     log "prompt $3 $4"
+    (($# <= 4)) || log "promptopts ${*:5}"
     [[ -z ${PROMPT_HOOK:-} ]] || eval "$PROMPT_HOOK"
     [[ ${PROMPT_FAIL:-0} != 1 ]] || { echo '{"error":{"code":"test"}}'; exit 1; }
     echo '{"result":{}}' ;;
@@ -261,7 +262,13 @@ claiming_d=$st/claiming/wt-t2
 mkdir -p "$claiming_d"
 echo '{}' >"$claiming_d/wt-t2-dev.t-c.json.4242.0b1b7b3c-0000-4000-8000-000000000001"
 echo '{}' >"$claiming_d/wt-t2-other.t-c.json.4242.0b1b7b3c-0000-4000-8000-000000000002"
+stages_d=$st/stages/wt-t2
+mkdir -p "$stages_d"
+echo '{}' >"$stages_d/wt-t2-dev.t-g.json"; echo '{}' >"$stages_d/wt-t2-other.t-g.json"
 "$ar" --stop wt-t2-dev >/dev/null
+[[ $(ls -A "$stages_d") == wt-t2-other.t-g.json ]] &&
+  pass '--stop clears the stages/ files of the agent only' || fail "stages after --stop: $(ls -A "$stages_d")"
+rm -f "$stages_d"/*
 [[ -z $(markers) && -z $(ls "$st/replies/wt-t2" 2>/dev/null) && ! -e $st/ready/wt-t2/wt-t2-dev.json &&
   -z $(ls "$handled_d" | grep wt-t2-dev || true) && -z $(ls "$claiming_d" | grep wt-t2-dev || true) ]] &&
   pass '--stop clears pending/, sync/, replies/, claiming/, handled/ and ready/' || fail "--stop left files: $(markers) $(ls "$handled_d" "$claiming_d")"
@@ -1060,6 +1067,126 @@ if command -v node >/dev/null; then
 else
   echo 'SKIP: node is not installed (path parity)'
 fi
+
+# --- The time limit of a reviewer task -----------------------------------------
+# An extra reviewer: the marker takes the role from the state file, not the name.
+rev=wt-t2-rev-tests
+rev_state=$meta_dir/$rev.json
+"$ar" reviewer --name "$rev" --pane right >/dev/null
+"$ar" dev >/dev/null
+mk_watcher sess-1; mk_ready; mk_ready "$rev"
+rev_markers() { ls "$pend/$rev".*.json "$syncd/$rev".*.json 2>/dev/null || true; }
+clear_rev() { rm -f "$pend/$rev".*.json "$syncd/$rev".*.json; }
+# Give the reviewer a task as the orchestrator session sess-1.
+rev_task() { AGENT_ROLES_ASYNC_SESSION=sess-1 as_orch "$ar" --prompt "$rev" "$@" <<<'review it'; }
+# A command that must fail with this text, send nothing and leave the marker as it was.
+rejected() { # description needle command...
+  local d=$1 needle=$2 rc=0 err before after
+  shift 2
+  : >"$HERDR_LOG"
+  before=$(rev_markers; cat "$pend"/*.json 2>/dev/null || true)
+  err=$("$@" 2>&1 >/dev/null) || rc=$?
+  after=$(rev_markers; cat "$pend"/*.json 2>/dev/null || true)
+  [[ $rc != 0 && $err == *"$needle"* && $after == "$before" && $(grep -c '^prompt' "$HERDR_LOG" || true) == 0 ]] &&
+    pass "$d" || fail "$d: rc=$rc err=$err log=$(cat "$HERDR_LOG")"
+}
+
+rev_task >/dev/null 2>&1
+marker=$(rev_markers)
+[[ $(jq -r .role "$marker") == reviewer && $(jq -r .session "$marker") == "$(jq -r .session "$rev_state")" &&
+  $(jq -r .session_dir "$marker") == "$AGENT_ROLES_PI_DIR" && $(jq 'has("limit_minutes")' "$marker") == false ]] &&
+  pass 'the marker has the role and the session of the agent, and no limit by default' || fail "marker: $(cat "$marker")"
+clear_rev
+: >"$HERDR_LOG"
+rev_task --limit 20 >/dev/null 2>&1
+marker=$(rev_markers)
+[[ $(jq .limit_minutes "$marker") == 20 && $(jq 'has("limit_set_at")' "$marker") == false && $(grep -c "^prompt $rev review it" "$HERDR_LOG" || true) == 1 &&
+  $(grep -c '^promptopts' "$HERDR_LOG" || true) == 0 ]] &&
+  pass '--prompt --limit records the limit and does not pass it to herdr' || fail "limit: $(cat "$marker") $(cat "$HERDR_LOG")"
+clear_rev
+: >"$HERDR_LOG"
+rev_task --until working --limit 7 --timeout 30000 >/dev/null 2>&1
+[[ $(jq .limit_minutes "$(rev_markers)") == 7 && $(grep '^promptopts' "$HERDR_LOG") == 'promptopts --until working --timeout 30000' ]] &&
+  pass 'the other options still go to herdr' || fail "options: $(cat "$HERDR_LOG")"
+clear_rev
+
+for bad in 0 -5 1.5 abc '' 05 '5 '; do
+  rejected "--prompt refuses the limit '$bad' and sends nothing" 'positive whole number' rev_task --limit "$bad"
+done
+rejected '--limit without a value is refused' 'needs a number' rev_task --limit
+rejected '--limit=5 is refused, not passed to herdr' '--limit MINUTES' rev_task --limit=5
+rejected '--limit with --wait is refused' 'does not work with --wait' rev_task --limit 5 --wait
+rejected '--limit for another role is refused' 'only for a reviewer' \
+  env AGENT_ROLES_ASYNC_SESSION=sess-1 "$ar" --prompt wt-t2-dev --limit 5 <<<x
+rejected '--limit without an async wake is refused' 'needs an async wake' "$ar" --prompt "$rev" --limit 5 <<<x
+[[ -z $(rev_markers) ]] && pass 'a refused limit leaves no marker' || fail "marker left: $(rev_markers)"
+
+# The limit of a running task.
+rejected '--limit NAME without a pending task is refused' 'no pending async task' "$ar" --limit "$rev" 30
+rev_task >/dev/null 2>&1
+marker=$(rev_markers)
+before=$(jq -S -c . "$marker")
+out=$("$ar" --limit "$rev" 30)
+[[ $(jq .limit_minutes "$marker") == 30 && $(jq -S -c 'del(.limit_minutes, .limit_set_at)' "$marker") == "$before" &&
+  $(jq -c . <<<"$out") == "{\"name\":\"$rev\",\"limit_minutes\":30}" && $(ls -A "$pend") == "${marker##*/}" ]] &&
+  pass '--limit NAME MINUTES changes only the limit of the pending task' || fail "set limit: $out $(cat "$marker")"
+[[ $(jq '(.limit_set_at | fromdate) >= (.started_at | fromdate)' "$marker") == true ]] &&
+  pass '--limit NAME records when the limit changed' || fail "limit_set_at: $(cat "$marker")"
+"$ar" --limit "$rev" 45 >/dev/null
+[[ $(jq .limit_minutes "$marker") == 45 ]] && pass 'the limit can change again' || fail 'second change'
+for bad in 0 -1 2.5 x ''; do
+  rejected "--limit NAME refuses '$bad'" 'positive whole number' "$ar" --limit "$rev" "$bad"
+done
+rejected '--limit NAME for an unknown agent is refused' 'no role agent' "$ar" --limit no-such-agent 30
+rejected '--limit NAME refuses a bad name' 'bad agent name' "$ar" --limit ../x 30
+saved_lockf=$lockf
+lockf=$st/locks/wt-t2/$rev.lock
+hold_lock
+rejected '--limit NAME waits for the lock of the worker' 'holds the lock' env AGENT_ROLES_LOCK_TRIES=2 "$ar" --limit "$rev" 60
+kill_holder
+lockf=$saved_lockf
+task_as sess-1 >/dev/null 2>&1
+rejected '--limit NAME for a task of another role is refused' 'only a reviewer task' "$ar" --limit wt-t2-dev 30
+clear_markers
+# A marker that cannot be read: a clear message, no jq error, and no change.
+cp "$marker" "$tmp/marker.saved"
+for bad in '{broken' '' '[1]'; do
+  printf '%s' "$bad" >"$marker"
+  err=$("$ar" --limit "$rev" 60 2>&1) && rc=0 || rc=$?
+  [[ $rc != 0 && $err == "agent-role: cannot read the pending marker of $rev: $marker" && $(cat "$marker") == "$bad" ]] &&
+    pass "--limit on the marker '$bad' says that it cannot read it" || fail "corrupt marker '$bad': rc=$rc $err"
+done
+cp "$tmp/marker.saved" "$marker"
+# The marker goes away just before --limit reads it, or just before it writes it.
+mkdir -p "$tmp/vanish"
+cat >"$tmp/vanish/jq" <<'STUB'
+#!/usr/bin/env bash
+# jq, but $VANISH_FILE goes just before a call on it with $VANISH_AT in the filter.
+[[ ${!#} != "$VANISH_FILE" || "$*" != *"$VANISH_AT"* ]] || rm -f "$VANISH_FILE"
+exec "$REAL_JQ" "$@"
+STUB
+chmod +x "$tmp/vanish/jq"
+real_jq=$(command -v jq)
+for at in .role .limit_minutes; do
+  err=$(PATH="$tmp/vanish:$PATH" REAL_JQ=$real_jq VANISH_FILE=$marker VANISH_AT=$at "$ar" --limit "$rev" 60 2>&1) && rc=0 || rc=$?
+  [[ $rc != 0 && $err == "agent-role: the task of $rev has ended. No limit to change." && -z $(ls -A "$pend") ]] &&
+    pass "--limit reports an ended task when the marker goes before the $at call" || fail "vanish $at: rc=$rc $err"
+  cp "$tmp/marker.saved" "$marker"
+done
+# role-reply.ts takes no lock: a task that ends during the change stays ended.
+tid=$(jq -r .task_id "$marker")
+for ended in "replies/wt-t2/$rev.$tid.json" "claiming/wt-t2/$rev.$tid.json.4242.x" "handled/wt-t2/$rev.$tid.json"; do
+  cp "$marker" "$tmp/marker.saved"
+  mkdir -p "$st/${ended%/*}"
+  echo '{}' >"$st/$ended"
+  err=$("$ar" --limit "$rev" 60 2>&1) && rc=0 || rc=$?
+  [[ $rc != 0 && $err == *'has ended'* && ! -e $marker ]] &&
+    pass "--limit does not bring back the marker of an ended task (${ended%%/*})" || fail "ended: rc=$rc $err"
+  rm -f "$st/$ended"
+  cp "$tmp/marker.saved" "$marker"
+done
+clear_rev
+"$ar" --stop "$rev" wt-t2-dev >/dev/null
 
 ((failures == 0)) || { echo "$failures async reply test(s) failed"; exit 1; }
 echo "All async reply tests passed"

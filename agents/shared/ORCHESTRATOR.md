@@ -45,7 +45,9 @@ Use this order for every request:
 
 When a delegated task ends or takes too long, report to the user. A task takes
 too long when the watchdog message arrives or the wait limit of the skill
-passes.
+passes. A reviewer task has a time schedule: the skill and each watchdog
+message say when to give a status, when to ask, and when to end the run. The
+status at 5 minutes is one line only, with no question.
 
 Write every report in plain ASD-STE100 English. Follow the style rules below.
 Summarize the reply. Do not paste raw replies or full logs. Include all open
@@ -67,4 +69,5 @@ Include these three items in each report:
   diff stat.
 - **Next step:** what you do next, or the decision you need from the user. Do
   not stop an active flow only to report. If a task takes too long, state what
-  runs and for how long. Then ask the user: wait more, or stop.
+  runs and for how long. Then ask the user: wait more, or stop. For a reviewer,
+  ask only at the question stage.

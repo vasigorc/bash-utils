@@ -4,7 +4,9 @@
 // Watches <state>/replies/<prefix>/ for reply files from role agents. Each
 // new reply wakes the orchestrator with a short message that names the agent,
 // its status, and the reply file. The orchestrator reads the file. A watchdog
-// warns when a task stays pending for too long.
+// warns when a task stays pending for too long. A reviewer task has a schedule
+// of alerts instead (see dueStage). The extension only sends messages: it never
+// stops an agent.
 //
 // The extension does nothing, and exports nothing, until a session starts in
 // an interactive Pi terminal (session_start). It stays off in a role agent (a
@@ -25,9 +27,17 @@
 // waits in the foreground, so the watchdog does not look at it. (agent-role keeps
 // those in sync/, not here; the check is for a marker of another version.)
 //
-// Every move of a reply is made under the lock of its worker (withWorkerLock:
-// locks/<prefix>/<name>.lock, the flock(2) lock that agent-role takes for --prompt
-// and --stop). A locked worker is skipped until the next poll.
+// The marker of agent-role also names the role of the agent, its session (for
+// the cost of the task) and, for a reviewer, a time limit (limit_minutes, with
+// limit_set_at when agent-role --limit set it). A marker without a role (an
+// older agent-role) is not a reviewer task. The last stage sent for a reviewer
+// task is in stages/<prefix>/<marker file name>, so no other session, and no
+// later one, sends it again.
+//
+// Every move of a reply, and every stage of a reviewer task, is made under the
+// lock of its worker (withWorkerLock: locks/<prefix>/<name>.lock, the flock(2)
+// lock that agent-role takes for --prompt, --limit and --stop). A locked worker
+// is skipped until the next poll.
 //
 // A reply goes replies/ -> claiming/ (before its wake is sent: one watcher wins
 // the rename) -> handled/ (when Pi has written the wake to the session
@@ -46,7 +56,8 @@
 //   AGENT_ROLE_PREFIX      tab prefix (default: from HERDR_TAB_ID, w4:t1 -> w4-t1)
 //   AGENT_ROLES_STATE_DIR  state root (default ~/.local/state/agent-roles)
 //   AGENT_ROLES_PI_DIR     Pi agent dir of role agents (default <state>/pi-agent)
-//   AGENT_ROLES_WATCHDOG_MS  pending limit in ms (default 15 minutes)
+//   AGENT_ROLES_WATCHDOG_MS  pending limit in ms (default 15 minutes). Not for
+//                          the stages of a reviewer task.
 // An empty value counts as not set.
 import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
@@ -167,6 +178,98 @@ function watchdogLimit(raw: string | undefined): number {
   return raw && Number.isFinite(n) && n > 0 ? n : DEFAULT_WATCHDOG_MS;
 }
 
+// --- The schedule of a reviewer task ------------------------------------------
+// A status message at 5 minutes, a question for the user 5 minutes before the
+// limit, and at the limit (default 15 minutes, see agent-role --limit) the
+// order to end the run. In this order: no stage goes out after a later one.
+const STAGES = ["status", "ask", "end"] as const;
+type Stage = (typeof STAGES)[number];
+const REVIEW_STATUS_MIN = 5;
+const REVIEW_ASK_BEFORE_MIN = 5;
+const REVIEW_LIMIT_MIN = 15;
+
+// The last stage sent for a task, and the limit that it was sent for.
+interface SentStage {
+  identity: string;
+  limit: number;
+  stage: Stage;
+}
+
+// The latest stage that is due at this age. A stage at 0 minutes or less does
+// not exist: a limit of 5 minutes or less has no question. changedAtMs is the
+// age of the task when agent-role --limit set this limit (NaN: not changed). If
+// the question time had passed then, the user just answered: only the end comes.
+function dueStage(ageMs: number, limit: number, changedAtMs: number): Stage | undefined {
+  const due = (min: number) => min > 0 && ageMs >= min * 60_000;
+  if (due(limit)) return "end";
+  const askMin = limit - REVIEW_ASK_BEFORE_MIN;
+  if (changedAtMs >= askMin * 60_000) return undefined;
+  if (due(askMin)) return "ask";
+  return due(REVIEW_STATUS_MIN) ? "status" : undefined;
+}
+
+function stageText(stage: Stage, name: string, ageMs: number, limit: number, cost: number | undefined): string {
+  const spent = cost === undefined ? "cost unknown" : `cost so far $${cost.toFixed(2)}`;
+  const head = `Reviewer ${name}: ${Math.round(ageMs / 60000)} minutes elapsed, ${spent}.`;
+  switch (stage) {
+    case "status":
+      return (
+        `${head} Look at its pane: herdr agent read ${name} --source recent-unwrapped --lines 60. ` +
+        `Give the user one status line. Do not ask a question.`
+      );
+    case "ask":
+      return (
+        `${head} The limit is ${limit} minutes. Ask the user: continue, or stop? ` +
+        `The reviewer continues to work until the user answers.`
+      );
+    case "end":
+      return (
+        `${head} The limit of ${limit} minutes is reached. End the run now: herdr agent send-keys ${name} esc. ` +
+        `Then wait for it to stop: herdr agent wait ${name} --timeout 30000. ` +
+        `If it still works, tell the user and give no follow-up. ` +
+        `Else give one follow-up task that asks for the findings so far, with no new checks. ` +
+        `If this task is that follow-up, do not give another one: tell the user. ` +
+        `This is the last alert for this task.`
+      );
+  }
+}
+
+// The cost of one line of a Pi session file: an assistant message since `since`.
+function lineCost(line: string, since: number): number {
+  try {
+    const e = JSON.parse(line);
+    if (e?.type !== "message" || e.message?.role !== "assistant" || !(Date.parse(e.timestamp) >= since)) return 0;
+    const total = e.message.usage?.cost?.total;
+    return Number.isFinite(total) ? total : 0;
+  } catch {
+    return 0; // a half-written line
+  }
+}
+
+// The cost of a task since `since`, from the session file of its agent:
+// <session_dir>/sessions/<cwd>/<time>_<session>.jsonl. undefined: the file
+// cannot be found or read. It reads the whole file: call it only for an alert.
+function taskCost(info: Record<string, unknown>, since: number): number | undefined {
+  const dir = strField(info, "session_dir");
+  const session = strField(info, "session");
+  if (!dir || !session) return undefined;
+  try {
+    const sessions = path.join(dir, "sessions");
+    const file = fs.readdirSync(sessions, { recursive: true, encoding: "utf8" }).find((f) => {
+      const base = path.basename(f);
+      const sep = base.indexOf("_"); // the time has no "_", a session id can
+      return sep > 0 && base.slice(sep + 1) === `${session}.jsonl`;
+    });
+    if (!file) return undefined;
+    return fs
+      .readFileSync(path.join(sessions, file), "utf8")
+      .split("\n")
+      .reduce((sum, line) => sum + lineCost(line, since), 0);
+  } catch {
+    return undefined;
+  }
+}
+
 // Write a file so that a reader sees all of it or none of it. The temp file is
 // new (O_EXCL, so never through a link) and goes away on an error.
 function writeAtomic(file: string, data: string): void {
@@ -267,9 +370,12 @@ export default function (pi: ExtensionAPI) {
   const claimingDir = path.join(stateRoot, "claiming", prefix);
   const locksDir = path.join(stateRoot, "locks", prefix);
   const pendingDir = path.join(stateRoot, "pending", prefix);
+  const stagesDir = path.join(stateRoot, "stages", prefix);
   const watcherFile = path.join(stateRoot, "watchers", prefix, `${process.pid}.json`);
   // The last task identity of each pending file that got a watchdog alert.
   const alerted = new Map<string, string>();
+  // The last stage sent for each reviewer task, also in stagesDir.
+  const sentStages = new Map<string, SentStage>();
   let timers: ReturnType<typeof setInterval>[] = [];
   let watcher: fs.FSWatcher | undefined;
   let sessionId = "";
@@ -755,6 +861,62 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
+  function readSentStage(file: string): SentStage | undefined {
+    const rec = readRecord(path.join(stagesDir, file));
+    const stage = STAGES.find((s) => s === rec?.stage);
+    if (!rec || !stage || typeof rec.limit !== "number") return undefined;
+    return { identity: strField(rec, "identity"), limit: rec.limit, stage };
+  }
+
+  // The stage of a reviewer task that is due and not sent yet.
+  function unsentStage(file: string, info: Record<string, unknown>, identity: string): SentStage | undefined {
+    const since = Date.parse(strField(info, "started_at"));
+    const minutes = info.limit_minutes;
+    const limit = typeof minutes === "number" && minutes > 0 ? minutes : REVIEW_LIMIT_MIN;
+    const stage = dueStage(Date.now() - since, limit, Date.parse(strField(info, "limit_set_at")) - since);
+    if (!stage) return undefined;
+    // After a change of the limit, the question and the end can go out again.
+    const rank = (last: SentStage | undefined) =>
+      last?.identity === identity ? STAGES.indexOf(last.limit === limit ? last.stage : "status") : -1;
+    // The later of the two: another session can have sent more than this one,
+    // and this one can have failed to write the file.
+    const sent = Math.max(rank(sentStages.get(file)), rank(readSentStage(file)));
+    return STAGES.indexOf(stage) > sent ? { identity, limit, stage } : undefined;
+  }
+
+  // Send that stage. The check, the wake and the record are one step under the
+  // lock of the worker, so two sessions do not both send it.
+  function alertReviewer(file: string, info: Record<string, unknown>, name: string, identity: string) {
+    if (!unsentStage(file, info, identity)) return; // no lock for a poll with nothing to send
+    withWorkerLock(workerOf(file), () => {
+      // Read again: the task can have ended, or --limit can have run.
+      const current = readRecord(path.join(pendingDir, file));
+      const next = current && unsentStage(file, current, identity);
+      if (!current || !next) return;
+      const since = Date.parse(strField(current, "started_at"));
+      wake(stageText(next.stage, name, Date.now() - since, next.limit, taskCost(current, since)), "agent-watchdog");
+      sentStages.set(file, next); // after the wake: a failed wake alerts again
+      try {
+        writeAtomic(path.join(stagesDir, file), JSON.stringify(next) + "\n");
+      } catch {
+        /* sentStages still has it for this session */
+      }
+    });
+  }
+
+  // Forget the stages of the tasks that are over.
+  function pruneStages() {
+    try {
+      for (const f of fs.readdirSync(stagesDir)) {
+        if (f.endsWith(".json") && !fs.existsSync(path.join(pendingDir, f))) {
+          fs.rmSync(path.join(stagesDir, f), { force: true });
+        }
+      }
+    } catch {
+      /* no stages yet; else the next scan tries again */
+    }
+  }
+
   function scanPending() {
     let files: string[] = [];
     try {
@@ -763,6 +925,8 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     for (const f of [...alerted.keys()]) if (!files.includes(f)) alerted.delete(f);
+    for (const f of [...sentStages.keys()]) if (!files.includes(f)) sentStages.delete(f);
+    pruneStages();
     for (const f of files) {
       try {
         const info = readRecord(path.join(pendingDir, f));
@@ -771,11 +935,15 @@ export default function (pi: ExtensionAPI) {
         if (strField(info, "mode") === "sync") continue;
         // A new task of the same agent is a new identity: it can alert again.
         const identity = strField(info, "task_id") || strField(info, "started_at");
-        if (alerted.get(f) === identity) continue;
         const age = Date.now() - Date.parse(strField(info, "started_at"));
-        if (!Number.isFinite(age) || age < watchdogMs) continue;
+        if (!Number.isFinite(age)) continue;
         // The file is <name>.<task id>.json, or <name>.json (an older agent-role).
         const name = strField(info, "name") || f.replace(/\.json$/, "").split(".")[0];
+        if (strField(info, "role") === "reviewer") {
+          alertReviewer(f, info, name, identity);
+          continue;
+        }
+        if (alerted.get(f) === identity || age < watchdogMs) continue;
         wake(
           `Role agent ${name} has had no reply for ${Math.round(age / 60000)} minutes. ` +
             `Check it: herdr agent get ${name}. Then ask the user what to do.`,
@@ -795,6 +963,7 @@ export default function (pi: ExtensionAPI) {
     timers.forEach(clearInterval);
     timers = [];
     alerted.clear();
+    sentStages.clear();
     // A wake that is in the session is handled. Every other, also a queued one or
     // one whose message ended but was not appended: its reply goes back to
     // replies/, and the next session sends the wake again.

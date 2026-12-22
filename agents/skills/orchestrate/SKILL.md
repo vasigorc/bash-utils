@@ -107,7 +107,12 @@ team must assign its orchestrator.
   the interfaces, the files, and the test cases. Do not write the
   implementation for dev. Dev writes the code.
 - **Check the claims.** Do not trust reported output alone. Reviewer re-runs
-  the checks. For important claims, run one check yourself.
+  the checks. For important claims, run one check yourself. Validation of
+  findings is the one exception (next rule).
+- **Keep validation narrow.** When reviewer validates existing findings, limit
+  the task to those findings: no new search for other problems and no test
+  runs, unless the user asks for them. Say this in the task. A normal review
+  of a diff does not change.
 - **Read-only roles change no files.** reviewer, qa, pm, and a forge-only or
   read-only clerk must not change files in the checkout. qa can write only the
   notes file and the undo log that the task names. Put them outside the
@@ -209,11 +214,13 @@ of its role file. The user can always tell you which model to use.
 | Start again, same session | `agent-role --restart <name> [--preset <preset>]` |
 | Models of the tab | `agent-role --models` |
 | Give a task | `agent-role --prompt <name>`, with the task on stdin (see below), and no `--wait`. Check the exit status first: non-zero means that the dispatch failed. Inspect stderr and check the worker state before you retry, and do not assume that the task was sent (see Waiting). If it is zero, read stderr: the `async` hint means end your turn; no hint means the task was sent without a wake, so `herdr agent wait <name> --timeout 600000` (do not send it again) |
+| Give a reviewer task with a time limit (async wake only) | `agent-role --prompt <name> --limit <minutes>`, with the task on stdin |
+| Change the limit of a running reviewer task | `agent-role --limit <name> <minutes>` |
 | Give a task and wait (only when you know that the session has no async wake, for example Claude Code) | `agent-role --prompt <name> --wait --timeout 300000`, with the task on stdin. In a session that can have an async wake, `--wait` turns it off for that call |
 | Wait again | `herdr agent wait <name> --timeout 300000` |
 | Read result | `herdr agent read <name> --source recent-unwrapped --lines 300` |
 | Status | `herdr agent get <name>`, `herdr agent list` |
-| Stop the command that runs | `herdr agent send-keys <name> esc` (ask the user first) |
+| Stop the command that runs | `herdr agent send-keys <name> esc` (ask the user first, except in the end step of a reviewer) |
 | Snapshot of the files | `agent-role --snapshot <dir>` |
 | Stop and close the panes | `agent-role --stop <name> [<name>...]` |
 
@@ -300,14 +307,53 @@ writes a pending marker for the task.
     the pane with `herdr agent read`. Treat it as not done.
 - A message can arrive when you work on something else. The messages wait for
   the end of your turn. Deal with each one in turn.
-- If an agent has no reply for 15 minutes, a watchdog message arrives. Run
-  `herdr agent get <name>`, read the end of its pane, and ask the user: wait
-  more, or stop the command (`herdr agent send-keys <name> esc`). If the agent
-  ends its turn by that, its reply file arrives as usual.
+- For each role other than reviewer: if an agent has no reply for 15 minutes,
+  a watchdog message arrives. Run `herdr agent get <name>`, read the end of
+  its pane, and ask the user: wait more, or stop the command
+  (`herdr agent send-keys <name> esc`). If the agent ends its turn by that,
+  its reply file arrives as usual.
+- A reviewer task has a schedule instead (see Reviewer time limit).
 - For a read-only role, run `agent-role --snapshot` before the task and again
   when its message arrives.
 - If a task goes wrong and you stop the agent with `agent-role --stop`, its
   pending task is forgotten. Start the agent again and give the task again.
+
+### Reviewer time limit
+
+A reviewer task has a limit of 15 minutes from its start. The watchdog sends
+one message for each stage:
+
+| Time | Stage | What you do |
+|---|---|---|
+| 5 min | status | Look at the pane. Give the user one status line with the elapsed time and the cost. Do not ask a question. |
+| 10 min | question | Ask the user: continue, or stop? The reviewer continues to work until the user answers. |
+| 15 min | end | Do the end step. No other message follows for this task. |
+
+- **End step:** run `herdr agent send-keys <name> esc`, then
+  `herdr agent wait <name> --timeout 30000`. If the agent still works, tell the
+  user and give no follow-up. Else give one follow-up task that asks for the
+  findings so far, with no new checks. The stopped task replies with status `unknown`: this is
+  expected.
+- Give one follow-up only. If that also fails to reply, tell the user. The
+  follow-up is a new task with its own schedule: at its limit, stop it and
+  tell the user.
+- If the user says "stop" at the question, do the end step at once.
+- If the user says "continue" or does not answer, the run still ends at the
+  limit, unless the user gives a longer one.
+- To set another limit at dispatch, use
+  `agent-role --prompt <name> --limit <minutes>`. To change it for a task that
+  runs, use `agent-role --limit <name> <minutes>`. The minutes count from the
+  start of the task, not from now.
+- With a limit L, the status comes at 5 minutes, the question at L - 5, and
+  the end at L. The status does not repeat.
+- After `agent-role --limit`, the end comes at the new L. The question comes at
+  L - 5 only if that time is still ahead when you change the limit. If it has
+  passed, only the end comes. For example, at 11 minutes the user says
+  "continue": with a limit of 14, no question comes; with a limit of 25, the
+  question comes at 20.
+- A short limit makes stages collide. Then only the latest stage comes: with a
+  limit of 10, the question comes at 5 minutes and no status. With a limit of 5
+  or less, only the end comes.
 
 ### Foreground wait (Claude Code, or a Pi that has no wake extension)
 
@@ -316,19 +362,32 @@ has no async wake. In a session that can have one, give the task without
 `--wait` and check the exit status, then the stderr (see Waiting): with exit
 zero and no async hint, wait for the task that was sent with
 `herdr agent wait <name> --timeout 600000`. With `--wait`, the async wake is
-off for that call.
+off for that call. For a reviewer, wait in steps of `--timeout 300000`, also
+in this case.
 
 - **Default: wait in the foreground, in steps of 5 minutes or less.** Give the
   task with `agent-role --prompt <name> --wait --timeout 300000`. If it times
   out, the agent continues. Read the last lines of its pane, then run
   `agent wait <name> --timeout 300000`. Do this again until the agent is done,
   but not past the limit below.
-- **Limit: 3 waits that time out (15 minutes) for each task.** Then stop
-  waiting. Read the pane, and tell the user what the agent does and for how
-  long, for example a command and its `Elapsed` time. Ask the user: wait more,
-  or stop the command. If the user says to wait more, the limit starts again.
-  To stop the command, run `herdr agent send-keys <name> esc`. The agent ends
-  its turn and keeps its context. Then you can give it a new task.
+- **Reviewer: the same 5 / 10 / 15 minute schedule** (see Reviewer time
+  limit). No watchdog runs here, so you do each stage when a 5-minute wait
+  times out. After the first: give the user one status line, and do not ask.
+  After the second: ask the user: continue, or stop? After the third: do the
+  end step. `agent-role --limit` does not work here: keep a longer limit in
+  mind yourself.
+  - To ask, you must end your turn. Claude Code: first start the next wait as
+    a background job, so that the limit still wakes you.
+  - Pi without the wake extension: nothing wakes you. Say in the question that
+    the reviewer has no limit until the user answers. When the user answers,
+    check the elapsed time. If the limit passed, do the end step.
+- **Limit for the other roles: 3 waits that time out (15 minutes) for each
+  task.** Then stop waiting. Read the pane, and tell the user what the agent
+  does and for how long, for example a command and its `Elapsed` time. Ask the
+  user: wait more, or stop the command. If the user says to wait more, the
+  limit starts again. To stop the command, run
+  `herdr agent send-keys <name> esc`. The agent ends its turn and keeps its
+  context. Then you can give it a new task.
 - Do not compare two pane reads to find a hung agent. Pi changes the elapsed
   time and the spinner on each read, also when nothing else moves.
 - If a wait ends with `blocked`, read the pane. The agent waits for input, for

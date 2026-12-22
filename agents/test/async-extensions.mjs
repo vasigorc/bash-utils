@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import childProcess, { execFileSync, spawn, spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import crypto from "node:crypto";
 
@@ -3078,6 +3078,346 @@ await test("orch-wake and agent-role make the same absolute path", async () => {
   const { handlers } = await load("orch-wake.ts", { AGENT_ROLE_PREFIX: "w4-t1", AGENT_ROLES_STATE_DIR: odd });
   await handlers.session_start({}, ctx("s1"));
   assert.ok(fs.existsSync(path.join(path.resolve(odd), "watchers/w4-t1", `${process.pid}.json`)));
+  await handlers.session_shutdown();
+});
+
+// --- orch-wake: the schedule of a reviewer task -----------------------------
+const ago = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+// The marker of one reviewer task, started `minutes` ago. A second call for the
+// same name writes the same task again, so it moves the task forward in time.
+const reviewMarker = (state, name, minutes, extra = {}) =>
+  pendingFile(state, "w4-t1", name, ago(minutes), { task_id: "t-1", role: "reviewer", ...extra });
+// A watchdog limit of 2 s makes the poll run each 500 ms. It does not move the
+// stages of a reviewer.
+const reviewEnv = { AGENT_ROLE_PREFIX: "w4-t1", AGENT_ROLES_WATCHDOG_MS: "2000" };
+// Two polls and a margin.
+const polls = () => sleep(1300);
+// The marker as agent-role --limit leaves it: the new limit, and the time of the
+// change, `changed` minutes after the start.
+const limited = (state, minutes, limit, changed) =>
+  reviewMarker(state, "w4-t1-reviewer", minutes, { limit_minutes: limit, limit_set_at: ago(minutes - changed) });
+const stageOf = ({ msg }) =>
+  /Ask the user: continue, or stop\?/.test(msg.content) ? "ask"
+    : /send-keys/.test(msg.content) ? "end"
+      : /Give the user one status line/.test(msg.content) ? "status" : msg.content;
+
+await test("a reviewer task gets status, question and end once each, and nothing after the limit", async () => {
+  const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+  const name = "w4-t1-reviewer";
+  reviewMarker(state, name, 4);
+  await handlers.session_start();
+  await polls();
+  assert.equal(sent.length, 0, "older than the watchdog limit, but no reviewer stage yet");
+  reviewMarker(state, name, 6);
+  await until(() => sent.length >= 1);
+  await polls();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].msg.customType, "agent-watchdog");
+  assert.equal(
+    sent[0].msg.content,
+    `Reviewer ${name}: 6 minutes elapsed, cost unknown. Look at its pane: ` +
+      `herdr agent read ${name} --source recent-unwrapped --lines 60. Give the user one status line. Do not ask a question.`,
+  );
+  reviewMarker(state, name, 11);
+  await until(() => sent.length >= 2);
+  await polls();
+  assert.equal(sent.length, 2);
+  assert.equal(
+    sent[1].msg.content,
+    `Reviewer ${name}: 11 minutes elapsed, cost unknown. The limit is 15 minutes. ` +
+      `Ask the user: continue, or stop? The reviewer continues to work until the user answers.`,
+  );
+  reviewMarker(state, name, 16);
+  await until(() => sent.length >= 3);
+  await polls();
+  assert.equal(sent.length, 3);
+  assert.equal(
+    sent[2].msg.content,
+    `Reviewer ${name}: 16 minutes elapsed, cost unknown. The limit of 15 minutes is reached. ` +
+      `End the run now: herdr agent send-keys ${name} esc. ` +
+      `Then wait for it to stop: herdr agent wait ${name} --timeout 30000. ` +
+      `If it still works, tell the user and give no follow-up. ` +
+      `Else give one follow-up task that asks for the findings so far, with no new checks. ` +
+      `If this task is that follow-up, do not give another one: tell the user. This is the last alert for this task.`,
+  );
+  reviewMarker(state, name, 60);
+  await polls();
+  assert.equal(sent.length, 3, "nothing after the limit");
+  // A new task of the same agent starts the schedule again.
+  fs.rmSync(reviewMarker(state, name, 60));
+  reviewMarker(state, name, 6, { task_id: "t-2" });
+  await until(() => sent.length >= 4);
+  assert.equal(stageOf(sent[3]), "status");
+  await handlers.session_shutdown();
+});
+
+await test("a new session does not send a reviewer stage again, and sends only the latest one that is due", async () => {
+  const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+  const stages = path.join(state, "stages/w4-t1");
+  const marker = reviewMarker(state, "w4-t1-reviewer", 6);
+  await handlers.session_start();
+  assert.deepEqual(sent.map(stageOf), ["status"]);
+  await handlers.session_shutdown();
+  await handlers.session_start();
+  await handlers.session_shutdown();
+  assert.equal(sent.length, 1, "the status is not sent again");
+  // The session was closed past the question and the limit: only the end.
+  reviewMarker(state, "w4-t1-reviewer", 16);
+  await handlers.session_start();
+  await polls();
+  assert.deepEqual(sent.map(stageOf), ["status", "end"]);
+  assert.deepEqual(fs.readdirSync(stages), [path.basename(marker)]);
+  // The task is over: its stage is forgotten.
+  fs.rmSync(marker);
+  await until(() => fs.readdirSync(stages).length === 0);
+  assert.deepEqual(fs.readdirSync(stages), []);
+  await handlers.session_shutdown();
+});
+
+await test("the role decides, not the name: an extra reviewer gets the schedule at the first scan", async () => {
+  const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+  reviewMarker(state, "rev-correctness", 12);
+  reviewMarker(state, "rev-tests", 40);
+  await handlers.session_start();
+  await polls();
+  assert.deepEqual(sent.map((s) => `${s.msg.content.match(/Reviewer (\S+):/)[1]} ${stageOf(s)}`).sort(),
+    ["rev-correctness ask", "rev-tests end"]);
+  await handlers.session_shutdown();
+});
+
+await test("another role, or a marker without a role, keeps the one alert at the watchdog limit", async () => {
+  const { handlers, sent, state } = await load("orch-wake.ts", { AGENT_ROLE_PREFIX: "w4-t1" });
+  for (const minutes of [6, 11, 14]) {
+    pendingFile(state, "w4-t1", `dev-${minutes}`, ago(minutes), { task_id: "t-1", role: "dev" });
+    pendingFile(state, "w4-t1", `old-${minutes}`, ago(minutes), { task_id: "t-1" });
+  }
+  pendingFile(state, "w4-t1", "w4-t1-dev", ago(16), { task_id: "t-1", role: "dev" });
+  pendingFile(state, "w4-t1", "w4-t1-reviewer", ago(16), { task_id: "t-1" });
+  await handlers.session_start();
+  assert.deepEqual(sent.map((s) => s.msg.content).sort(), ["w4-t1-dev", "w4-t1-reviewer"].map((name) =>
+    `Role agent ${name} has had no reply for 16 minutes. ` +
+      `Check it: herdr agent get ${name}. Then ask the user what to do.`));
+  assert.ok(!fs.existsSync(path.join(state, "stages")), "no stage files for other roles");
+  await handlers.session_shutdown();
+});
+
+await test("a custom limit L moves the question to L - 5 and the end to L", async () => {
+  const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+  const at = async (minutes) => {
+    reviewMarker(state, "w4-t1-reviewer", minutes, { limit_minutes: 30 });
+    await polls();
+    return sent.map(stageOf);
+  };
+  await handlers.session_start();
+  assert.deepEqual(await at(4), []);
+  assert.deepEqual(await at(6), ["status"]);
+  assert.deepEqual(await at(24), ["status"]);
+  assert.deepEqual(await at(26), ["status", "ask"]);
+  assert.match(sent[1].msg.content, /The limit is 30 minutes/);
+  assert.deepEqual(await at(29), ["status", "ask"]);
+  assert.deepEqual(await at(31), ["status", "ask", "end"]);
+  await handlers.session_shutdown();
+});
+
+await test("small limits: only the latest due stage goes out, and no stage after a later one", async () => {
+  for (const [limit, minutes, want] of [
+    [3, 2, []], [3, 4, ["end"]], [5, 4, []], [5, 6, ["end"]], [7, 1, []], [7, 3, ["ask"]], [10, 6, ["ask"]],
+  ]) {
+    const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+    reviewMarker(state, "w4-t1-reviewer", minutes, { limit_minutes: limit });
+    await handlers.session_start();
+    assert.deepEqual(sent.map(stageOf), want, `limit ${limit} at ${minutes} minutes`);
+    await handlers.session_shutdown();
+  }
+  // Limit 7: the question went out at 3 minutes. No status after it at 6.
+  const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+  reviewMarker(state, "w4-t1-reviewer", 3, { limit_minutes: 7 });
+  await handlers.session_start();
+  reviewMarker(state, "w4-t1-reviewer", 6, { limit_minutes: 7 });
+  await polls();
+  assert.deepEqual(sent.map(stageOf), ["ask"]);
+  await handlers.session_shutdown();
+});
+
+await test("a new limit for a running task: question and end again, no second status", async () => {
+  const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+  const at = async (minutes, limit, changed) => {
+    if (limit) limited(state, minutes, limit, changed);
+    else reviewMarker(state, "w4-t1-reviewer", minutes);
+    await polls();
+    return sent.map(stageOf).join(" ");
+  };
+  await handlers.session_start();
+  assert.equal(await at(6), "status");
+  assert.equal(await at(7, 30, 7), "status", "no second status");
+  assert.equal(await at(11, 30, 7), "status");
+  assert.equal(await at(26, 30, 7), "status ask");
+  assert.equal(await at(31, 30, 7), "status ask end");
+  // Also after the end.
+  assert.equal(await at(34, 40, 34), "status ask end");
+  assert.equal(await at(36, 40, 34), "status ask end ask");
+  assert.equal(await at(41, 40, 34), "status ask end ask end");
+  await handlers.session_shutdown();
+});
+
+await test("a new limit whose question time has passed asks no question: only the end", async () => {
+  // [new limit, minute of the change, then [minute, stages of the task so far]]
+  for (const [limit, changed, steps] of [
+    [14, 11, [[11, "ask"], [13, "ask"], [14, "ask end"]]],
+    [25, 11, [[11, "ask"], [19, "ask"], [20, "ask ask"], [24, "ask ask"], [25, "ask ask end"]]],
+    // The question time is still ahead at the change: the question comes.
+    [20, 8, [[14, "status"], [15, "status ask"], [20, "status ask end"]]],
+  ]) {
+    const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+    reviewMarker(state, "w4-t1-reviewer", changed); // what went out before the change
+    await handlers.session_start();
+    for (const [minutes, want] of steps) {
+      limited(state, minutes, limit, changed);
+      await polls();
+      assert.equal(sent.map(stageOf).join(" "), want, `limit ${limit} set at ${changed}, at ${minutes} minutes`);
+    }
+    await handlers.session_shutdown();
+  }
+});
+
+await test("a skipped question stays skipped after a reload, also for a session that sent nothing", async () => {
+  for (const [limit, changed, before] of [[14, 11, 12], [7, 3, 6], [4, 1, 3]]) {
+    const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+    limited(state, before, limit, changed);
+    await handlers.session_start();
+    await handlers.session_shutdown();
+    await handlers.session_start();
+    assert.deepEqual(sent.map(stageOf), [], `limit ${limit} set at ${changed}: nothing before the end`);
+    limited(state, limit, limit, changed);
+    await polls();
+    assert.deepEqual(sent.map(stageOf), ["end"], `limit ${limit} set at ${changed}`);
+    await handlers.session_shutdown();
+  }
+});
+
+// A session whose pending scan the test runs itself: orch-wake gets no timers.
+// The first scan runs at session_start, as always.
+async function manualSession(state, sessionId) {
+  const session = await load("orch-wake.ts", { AGENT_ROLE_PREFIX: "w4-t1", AGENT_ROLES_STATE_DIR: state });
+  const realSetInterval = globalThis.setInterval;
+  const scans = [];
+  globalThis.setInterval = (fn) => (scans.push(fn), { unref() { return this; } });
+  try {
+    await session.handlers.session_start({}, ctx(sessionId));
+  } finally {
+    globalThis.setInterval = realSetInterval;
+  }
+  return { ...session, poll: scans.find((fn) => fn.name === "scanPending") };
+}
+const newState = () => fs.mkdtempSync(path.join(tmp, "manual-"));
+
+await test("two sessions in one tab that poll in turn send each reviewer stage once", async () => {
+  for (const owner of [{}, { caller_session: "s1" }]) {
+    const state = newState();
+    const s1 = await manualSession(state, "s1");
+    const s2 = await manualSession(state, "s2");
+    for (const [minutes, order] of [[6, [s1, s2]], [11, [s2, s1]], [16, [s1, s2]]]) {
+      reviewMarker(state, "w4-t1-reviewer", minutes, owner);
+      for (const s of order) s.poll();
+    }
+    assert.deepEqual([...s1.sent, ...s2.sent].map(stageOf).sort(), ["ask", "end", "status"], JSON.stringify(owner));
+    if (owner.caller_session) assert.deepEqual(s2.sent, [], "only the owner wakes");
+    await s1.handlers.session_shutdown();
+    await s2.handlers.session_shutdown();
+  }
+});
+
+await test("a reviewer stage waits for the lock of the worker and goes out at the next poll", async () => {
+  const state = newState();
+  const s = await manualSession(state, "s1");
+  reviewMarker(state, "w4-t1-reviewer", 6);
+  const hold = await holdLock(state, "w4-t1-reviewer");
+  try {
+    s.poll();
+    assert.deepEqual(s.sent, []);
+    assert.ok(!fs.existsSync(path.join(state, "stages")), "no stage is recorded");
+  } finally {
+    await hold.release();
+  }
+  s.poll();
+  assert.deepEqual(s.sent.map(stageOf), ["status"]);
+  await s.handlers.session_shutdown();
+});
+
+await test("a task that ends while the watcher takes the lock gets no stage", async () => {
+  const state = newState();
+  const s = await manualSession(state, "s1");
+  const marker = reviewMarker(state, "w4-t1-reviewer", 6);
+  const real = childProcess.execFileSync;
+  // role-reply.ts takes no lock: the marker goes just before the lock is ours.
+  childProcess.execFileSync = (cmd, args, opts) => {
+    if (args.join(" ").includes("flock")) fs.rmSync(marker, { force: true });
+    return real(cmd, args, opts);
+  };
+  syncBuiltinESMExports();
+  try {
+    s.poll();
+  } finally {
+    childProcess.execFileSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.ok(!fs.existsSync(marker), "the scan took the lock");
+  assert.deepEqual(s.sent, []);
+  await s.handlers.session_shutdown();
+});
+
+await test("a stage file that cannot be written does not repeat the stage in the same session", async () => {
+  const state = newState();
+  fs.mkdirSync(path.join(state, "stages"));
+  fs.writeFileSync(path.join(state, "stages/w4-t1"), "a file where the dir should be");
+  const s = await manualSession(state, "s1");
+  reviewMarker(state, "w4-t1-reviewer", 6);
+  s.poll();
+  s.poll();
+  assert.deepEqual(s.sent.map(stageOf), ["status"]);
+  await s.handlers.session_shutdown();
+});
+
+await test("the cost is the sum of the assistant messages of this task only", async () => {
+  const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+  const dir = fs.mkdtempSync(path.join(tmp, "cost-"));
+  const sessions = path.join(dir, "sessions", "--work--");
+  fs.mkdirSync(sessions, { recursive: true });
+  const entry = (role, minutes, total) =>
+    JSON.stringify({ type: "message", timestamp: ago(minutes), message: { role, usage: { cost: { total } } } });
+  fs.writeFileSync(path.join(sessions, "2026-01-01T00-00-00-000Z_s-1.jsonl"), [
+    entry("assistant", 20, 5), // the task before
+    entry("assistant", 5, 0.25),
+    entry("assistant", 1, 0.17),
+    entry("user", 1, 3),
+    '{"type":"model_change"}',
+    '{"type":"message","timest', // half-written
+  ].join("\n"));
+  fs.writeFileSync(path.join(sessions, "2026-01-01T00-00-00-000Z_s-2.jsonl"), entry("assistant", 1, 9) + "\n");
+  // Another session whose id ends in _s-1. It sorts before the file of s-1.
+  fs.writeFileSync(path.join(sessions, "2026-01-01T00-00-00-000Z_old_s-1.jsonl"), entry("assistant", 1, 7) + "\n");
+  reviewMarker(state, "w4-t1-reviewer", 6, { session: "s-1", session_dir: dir });
+  await handlers.session_start();
+  assert.match(sent[0].msg.content, /6 minutes elapsed, cost so far \$0\.42\./);
+  await handlers.session_shutdown();
+});
+
+await test("a session file that cannot be found or read gives cost unknown, and the alert still goes out", async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "nocost-"));
+  // A directory where the file should be: the read fails.
+  fs.mkdirSync(path.join(dir, "sessions", "--work--", "x_s-dir.jsonl"), { recursive: true });
+  const { handlers, sent, state } = await load("orch-wake.ts", reviewEnv);
+  const cases = {
+    "rev-nofile": { session: "s-none", session_dir: dir },
+    "rev-nodir": { session: "s-1", session_dir: path.join(dir, "missing") },
+    "rev-unreadable": { session: "s-dir", session_dir: dir },
+    "rev-nosession": {},
+    "rev-badtype": { session: { toString: null }, session_dir: 7 },
+  };
+  for (const [name, extra] of Object.entries(cases)) reviewMarker(state, name, 6, extra);
+  await handlers.session_start();
+  assert.equal(sent.length, Object.keys(cases).length);
+  for (const s of sent) assert.match(s.msg.content, /6 minutes elapsed, cost unknown\./);
   await handlers.session_shutdown();
 });
 
