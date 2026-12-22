@@ -888,7 +888,18 @@ export default function (pi: ExtensionAPI) {
       wroteWatcherFile = true;
       // 3. The watcher and the timers.
       try {
-        watcher = fs.watch(repliesDir, () => scanReplies());
+        const w = fs.watch(repliesDir, () => scanReplies());
+        watcher = w;
+        // macOS reports a full FSEvents table (EMFILE) as an event, not a throw.
+        // With no listener it is an uncaught exception that ends pi.
+        w.on("error", () => {
+          try {
+            w.close();
+          } catch {
+            /* already closed */
+          }
+          if (watcher === w) watcher = undefined;
+        });
       } catch {
         /* the poll below still works */
       }

@@ -284,6 +284,30 @@ await test("orch-wake sets AGENT_ROLES_ASYNC and wakes once for a reply", async 
   assert.deepEqual(activeKeys(), []);
 });
 
+await test("an error event of the directory watcher (EMFILE) does not end Pi; the poll still wakes", async () => {
+  const { handlers, sent, state } = await load("orch-wake.ts", { AGENT_ROLE_PREFIX: "w4-t1" });
+  const realWatch = fs.watch;
+  let watcher;
+  fs.watch = (...args) => (watcher = realWatch(...args));
+  syncBuiltinESMExports();
+  try {
+    await handlers.session_start();
+  } finally {
+    fs.watch = realWatch;
+    syncBuiltinESMExports();
+  }
+  try {
+    assert.ok(watcher, "the session watches the replies dir");
+    // With no listener, emit throws: in Pi that is the uncaught exception.
+    watcher.emit("error", Object.assign(new Error("EMFILE: too many open files, watch"), { code: "EMFILE" }));
+    reply(state, "w4-t1", "w4-t1-dev", "done");
+    await until(() => sent.length > 0);
+    assert.equal(sent.length, 1);
+  } finally {
+    await handlers.session_shutdown();
+  }
+});
+
 await test("two replies wake twice, in name order", async () => {
   const { handlers, sent, state } = await load("orch-wake.ts", { AGENT_ROLE_PREFIX: "w4-t1" });
   await handlers.session_start();
